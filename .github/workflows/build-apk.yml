@@ -9,6 +9,7 @@ on:
 
 jobs:
   build:
+    name: Build Android APK
     runs-on: ubuntu-latest
 
     steps:
@@ -16,25 +17,146 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up Java
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.9'
 
-      - name: Extract Android project
+      - name: Create Android project
         run: |
-          mkdir -p /tmp/quest-project
-          unzip -q Quest2DExample-Android-Project.zip -d /tmp/quest-project
-          PROJECT_DIR=$(find /tmp/quest-project -name settings.gradle -printf '%h\n' | head -n 1)
-          cp -R "$PROJECT_DIR"/. .
+          mkdir -p app/src/main/java/com/example/quest2d
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "Quest2DExample"
+          include(":app")
+          EOF
+
+          cat > build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application' version '8.7.3' apply false
+          }
+          EOF
+
+          cat > gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          EOF
+
+          cat > app/build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application'
+          }
+
+          android {
+              namespace 'com.example.quest2d'
+              compileSdk 35
+
+              defaultConfig {
+                  applicationId 'com.example.quest2d'
+                  minSdk 29
+                  targetSdk 32
+                  versionCode 1
+                  versionName '1.0'
+              }
+          }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <application
+                  android:label="Quest 2D Demo"
+                  android:theme="@android:style/Theme.Material.Light.NoActionBar">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/java/com/example/quest2d/MainActivity.java <<'EOF'
+          package com.example.quest2d;
+
+          import android.app.Activity;
+          import android.os.Bundle;
+          import android.graphics.Color;
+          import android.view.Gravity;
+          import android.widget.*;
+
+          public class MainActivity extends Activity {
+              int count = 0;
+              TextView counter;
+
+              @Override
+              protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+
+                  LinearLayout layout = new LinearLayout(this);
+                  layout.setOrientation(1);
+                  layout.setGravity(Gravity.CENTER);
+                  layout.setPadding(32, 32, 32, 32);
+                  layout.setBackgroundColor(Color.rgb(14,18,30));
+
+                  TextView title = new TextView(this);
+                  title.setText("Quest 2D Demo");
+                  title.setTextSize(30);
+                  title.setTextColor(Color.WHITE);
+                  title.setGravity(Gravity.CENTER);
+                  layout.addView(title);
+
+                  counter = new TextView(this);
+                  counter.setText("Button pressed: 0 times");
+                  counter.setTextSize(20);
+                  counter.setTextColor(Color.WHITE);
+                  counter.setGravity(Gravity.CENTER);
+                  layout.addView(counter);
+
+                  Button press = new Button(this);
+                  press.setText("Press me");
+                  layout.addView(press);
+
+                  press.setOnClickListener(v -> {
+                      count++;
+                      counter.setText("Button pressed: " + count + " times");
+                  });
+
+                  Button reset = new Button(this);
+                  reset.setText("Reset counter");
+                  layout.addView(reset);
+
+                  reset.setOnClickListener(v -> {
+                      count = 0;
+                      counter.setText("Button pressed: 0 times");
+                  });
+
+                  setContentView(layout);
+              }
+          }
+          EOF
 
       - name: Build APK
-        run: gradle assembleDebug
+        run: gradle --no-daemon assembleDebug
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
