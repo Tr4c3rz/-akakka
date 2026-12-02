@@ -1,4 +1,4 @@
-name: Build Hub APK
+name: Build Hub 1.3 APK
 
 on:
   workflow_dispatch:
@@ -7,7 +7,7 @@ on:
 
 jobs:
   build:
-    name: Build Hub for Meta Quest
+    name: Build Hub 1.3 for Meta Quest
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -54,6 +54,7 @@ jobs:
 
           cat > app/build.gradle <<'EOF'
           plugins { id 'com.android.application' }
+          dependencies { implementation 'androidx.core:core:1.13.1' }
           android {
               namespace 'com.tr4c3rz.hub'
               compileSdk 35
@@ -61,8 +62,8 @@ jobs:
                   applicationId 'com.tr4c3rz.hub'
                   minSdk 29
                   targetSdk 32
-                  versionCode 3
-                  versionName '1.2'
+                  versionCode 4
+                  versionName '1.3'
               }
               compileOptions {
                   sourceCompatibility JavaVersion.VERSION_17
@@ -75,10 +76,15 @@ jobs:
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
               <uses-permission android:name="android.permission.INTERNET" />
               <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+              <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
+              <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+              <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
+              <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
               <application
                   android:label="Hub"
                   android:theme="@android:style/Theme.Material.NoActionBar"
-                  android:hardwareAccelerated="true">
+                  android:hardwareAccelerated="true"
+                  android:requestLegacyExternalStorage="true">
                   <activity
                       android:name=".MainActivity"
                       android:exported="true"
@@ -89,14 +95,40 @@ jobs:
                           <category android:name="android.intent.category.LAUNCHER" />
                       </intent-filter>
                   </activity>
+                  <provider
+                      android:name="androidx.core.content.FileProvider"
+                      android:authorities="com.tr4c3rz.hub.fileprovider"
+                      android:exported="false"
+                      android:grantUriPermissions="true">
+                      <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/file_paths" />
+                  </provider>
               </application>
           </manifest>
+          EOF
+
+          mkdir -p app/src/main/res/xml
+          cat > app/src/main/res/xml/file_paths.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <paths xmlns:android="http://schemas.android.com/apk/res/android">
+              <external-path name="external_files" path="." />
+          </paths>
           EOF
 
           cat > app/src/main/java/com/tr4c3rz/hub/MainActivity.java <<'EOF'
           package com.tr4c3rz.hub;
 
           import android.app.Activity;
+          import android.app.AlertDialog;
+          import android.Manifest;
+          import android.os.Environment;
+          import android.provider.Settings;
+          import android.content.ClipData;
+          import android.content.ClipboardManager;
+          import android.content.pm.PackageInfo;
+          import java.io.File;
+          import java.io.IOException;
+          import java.nio.file.Files;
+          import java.nio.file.StandardCopyOption;
           import android.os.Bundle;
           import android.os.Build;
           import android.content.Intent;
@@ -153,7 +185,12 @@ jobs:
               private int activeTab = 0;
               private WebView activeWeb;
               private MediaPlayer player;
-              private boolean playing = false, immersive = false;
+              private boolean playing = false, immersive = false, browserFullscreen = false;
+              private File explorerDirectory = Environment.getExternalStorageDirectory();
+              private File clipboardFile = null;
+              private boolean clipboardMove = false;
+              private String explorerSection = "Main Storage";
+              private android.widget.FrameLayout browserFullscreenFrame;
               private View customWebView;
               private android.webkit.WebChromeClient.CustomViewCallback customViewCallback;
               private android.widget.FrameLayout fullscreenContainer;
@@ -267,19 +304,21 @@ jobs:
                   LinearLayout top = row(); top.setPadding(12,5,12,5); top.setBackgroundColor(panel);
                   TextView logo = label("HUB",23); logo.setTextColor(accent);
                   top.addView(logo,new LinearLayout.LayoutParams(0,-2,1));
-                  top.addView(button(immersive ? "Exit full screen" : "Full screen", this::toggleFullscreen));
                   root.addView(top,new LinearLayout.LayoutParams(-1,-2));
 
                   LinearLayout body = row(); ScrollView navScroll = new ScrollView(this);
                   LinearLayout nav = col(); nav.setPadding(6,9,6,9); nav.setBackgroundColor(panel);
-                  String[] pages = {"Home","Apps","Games","Browser","Music","Device","Settings"};
-                  for (String p : pages) {
-                      TextView item = label(p,14); item.setGravity(Gravity.CENTER); item.setPadding(4,16,4,16);
-                      item.setBackground(shape(page.equals(p) ? accent : panel,13));
-                      LinearLayout.LayoutParams ip = new LinearLayout.LayoutParams(-1,-2); ip.setMargins(0,3,0,3); nav.addView(item,ip);
+                  String[] pages = {"Home","Apps","Games","Browser","Music","Files","Device","Settings"};
+                  String[] glyphs = {"⌂","▦","◆","◎","♫","▤","◉","⚙"};
+                  String[] hints = {"Home","Apps","Games","Browser","Music","File Explorer","Device","Settings"};
+                  for (int n=0;n<pages.length;n++) {
+                      final String p=pages[n]; TextView item = label(glyphs[n],23);
+                      item.setGravity(Gravity.CENTER); item.setPadding(3,14,3,14); item.setContentDescription(hints[n]);
+                      item.setBackground(shape(page.equals(p) ? accent : panel,14));
+                      LinearLayout.LayoutParams ip = new LinearLayout.LayoutParams(-1,54); ip.setMargins(0,4,0,4); nav.addView(item,ip);
                       item.setOnClickListener(v -> { page = p; showApp(); });
                   }
-                  navScroll.addView(nav); body.addView(navScroll,new LinearLayout.LayoutParams(108,-1));
+                  navScroll.addView(nav); body.addView(navScroll,new LinearLayout.LayoutParams(76,-1));
                   ScrollView scroller = new ScrollView(this); content = col(); content.setPadding(13,12,13,16);
                   scroller.addView(content); body.addView(scroller,new LinearLayout.LayoutParams(0,-1,1));
                   root.addView(body,new LinearLayout.LayoutParams(-1,0,1)); setContentView(root);
@@ -296,7 +335,7 @@ jobs:
                   switch(page) {
                       case "Apps": apps(false); break; case "Games": apps(true); break; case "Browser": browser(); break;
                       case "Music": music(); break; case "Device": device(); break;
-                      case "Settings": settings(); break; default: home();
+                      case "Settings": settings(); break; case "Files": files(); break; default: home();
                   }
               }
               private void navigate(String p) { page = p; showApp(); }
@@ -307,6 +346,7 @@ jobs:
                   content.addView(button("Browse the web",() -> navigate("Browser")));
                   content.addView(button("Installed apps",() -> navigate("Apps")));
                   content.addView(button("Music player",() -> navigate("Music")));
+                  content.addView(button("File Explorer",() -> navigate("Files")));
               }
 
               private void apps(boolean gamesOnly) {
@@ -375,35 +415,35 @@ jobs:
                   browserHost.removeAllViews(); browserHost.addView(activeWeb,new LinearLayout.LayoutParams(-1,-1));
               }
               private void browser() {
-                  heading("Browser  •  DuckDuckGo"); gap(); LinearLayout addressRow=row();
+                  heading("Browser"); gap(); LinearLayout addressRow=row();
                   addressBox=new EditText(this); addressBox.setSingleLine(true); addressBox.setTextColor(fg); addressBox.setHintTextColor(muted);
                   addressBox.setHint("Search DuckDuckGo or enter a URL"); addressBox.setText(tabs.get(activeTab).url); addressBox.setBackground(shape(panel,13));
                   addressRow.addView(addressBox,new LinearLayout.LayoutParams(0,-2,1)); addressRow.addView(button("Go",this::loadAddress)); content.addView(addressRow);
                   LinearLayout controls=row();
-                  controls.addView(button("Back",() -> { if(activeWeb!=null&&activeWeb.canGoBack()) activeWeb.goBack(); }),new LinearLayout.LayoutParams(0,-2,1));
-                  controls.addView(button("Next",() -> { if(activeWeb!=null&&activeWeb.canGoForward()) activeWeb.goForward(); }),new LinearLayout.LayoutParams(0,-2,1));
-                  controls.addView(button("Reload",() -> { if(activeWeb!=null) activeWeb.reload(); }),new LinearLayout.LayoutParams(0,-2,1));
-                  controls.addView(button("Home",this::loadBrowserHome),new LinearLayout.LayoutParams(0,-2,1));
-                  controls.addView(button("Full page",this::toggleBrowserFullscreen),new LinearLayout.LayoutParams(0,-2,1));
-                  controls.addView(button("+ Tab",this::newTab),new LinearLayout.LayoutParams(0,-2,1)); content.addView(controls);
+                  controls.addView(button("‹",() -> { if(activeWeb!=null&&activeWeb.canGoBack()) activeWeb.goBack(); }),new LinearLayout.LayoutParams(0,-2,1));
+                  controls.addView(button("›",() -> { if(activeWeb!=null&&activeWeb.canGoForward()) activeWeb.goForward(); }),new LinearLayout.LayoutParams(0,-2,1));
+                  controls.addView(button("↻",() -> { if(activeWeb!=null) activeWeb.reload(); }),new LinearLayout.LayoutParams(0,-2,1));
+                  controls.addView(button("⌂",this::loadBrowserHome),new LinearLayout.LayoutParams(0,-2,1));
+                  controls.addView(button("Fullscreen",this::toggleBrowserFullscreen),new LinearLayout.LayoutParams(0,-2,2));
+                  controls.addView(button("+",this::newTab),new LinearLayout.LayoutParams(0,-2,1)); content.addView(controls);
                   HorizontalScrollView hs=new HorizontalScrollView(this); hs.setHorizontalScrollBarEnabled(false); tabStrip=row(); hs.addView(tabStrip); content.addView(hs); refreshTabs();
                   browserHost=col(); browserHost.setBackgroundColor(Color.WHITE); content.addView(browserHost,new LinearLayout.LayoutParams(-1,0,1)); showActiveTab();
               }
-              private String browserHomeHtml() {
-                  return "<!doctype html><html><head><title>Hub Home</title><meta name='viewport' content='width=device-width,initial-scale=1'><style>body{margin:0;background:#090b13;color:#fff;font-family:Arial,sans-serif;display:flex;min-height:100vh;align-items:center;justify-content:center}.wrap{width:88%;max-width:620px;text-align:center}.logo{font-size:42px;font-weight:800;letter-spacing:5px;color:#9b78ff}p{color:#a5abbe}form{display:flex;gap:8px;margin-top:25px}input{min-width:0;flex:1;padding:15px;border-radius:14px;border:1px solid #33364a;background:#161927;color:white;font-size:16px}button{padding:14px 18px;border:0;border-radius:14px;background:#9169ff;color:white;font-weight:bold}</style></head><body><div class='wrap'><div class='logo'>HUB</div><h2>Your space on the web</h2><p>Search privately with DuckDuckGo</p><form onsubmit=\"var q=document.getElementById('q').value.trim();if(!q)return false;location.href=/^[a-z0-9.-]+\\.[a-z]{2,}/i.test(q)?(q.match(/^https?:\\/\\//i)?q:'https://'+q):'https://duckduckgo.com/?q='+encodeURIComponent(q);return false;\"><input id='q' placeholder='Search DuckDuckGo or enter a website' autofocus><button>Search</button></form></div></body></html>";
-              }
-              private void loadBrowserHome() {
-                  if(activeWeb==null) return;
-                  tabs.get(activeTab).url="hub://home"; tabs.get(activeTab).title="Hub Home";
-                  activeWeb.loadDataWithBaseURL("https://hub.local/",browserHomeHtml(),"text/html","UTF-8",null);
-                  if(addressBox!=null) addressBox.setText(""); refreshTabs();
-              }
               private void toggleBrowserFullscreen() {
                   if(activeWeb==null) return;
-                  if(!immersive) {
+                  if(!browserFullscreen) {
                       if(activeWeb.getParent() instanceof ViewGroup) ((ViewGroup)activeWeb.getParent()).removeView(activeWeb);
-                      immersive=true; setContentView(activeWeb); hideSystemBars();
-                  } else { immersive=false; showSystemBars(); showApp(); }
+                      browserFullscreen=true; browserFullscreenFrame=new android.widget.FrameLayout(this);
+                      browserFullscreenFrame.setBackgroundColor(Color.BLACK);
+                      browserFullscreenFrame.addView(activeWeb,new android.widget.FrameLayout.LayoutParams(-1,-1));
+                      LinearLayout corner=row(); corner.setPadding(8,6,8,6); corner.setBackground(shape(0xDD171827,18));
+                      corner.addView(button("‹",() -> { if(activeWeb!=null&&activeWeb.canGoBack()) activeWeb.goBack(); }));
+                      corner.addView(button("›",() -> { if(activeWeb!=null&&activeWeb.canGoForward()) activeWeb.goForward(); }));
+                      corner.addView(button("×",this::toggleBrowserFullscreen));
+                      android.widget.FrameLayout.LayoutParams cp=new android.widget.FrameLayout.LayoutParams(-2,-2,Gravity.TOP|Gravity.END);
+                      cp.setMargins(0,12,12,0); browserFullscreenFrame.addView(corner,cp);
+                      setContentView(browserFullscreenFrame); hideSystemBars();
+                  } else { browserFullscreen=false; browserFullscreenFrame=null; showSystemBars(); showApp(); }
               }
               private void hideSystemBars() {
                   Window w=getWindow(); View decor=w.getDecorView();
@@ -426,13 +466,33 @@ jobs:
               }
 
               private void music() {
-                  heading("Music"); gap(); content.addView(card("Saved track",savedAudioName));
+                  heading("Music"); gap();
+                  LinearLayout savedRow=row(); savedRow.setBackground(shape(panel,16));
+                  TextView savedLabel=label("♫  " + savedAudioName,15); savedRow.addView(savedLabel,new LinearLayout.LayoutParams(0,-2,1));
+                  savedRow.addView(button("✎",this::renameSavedAudio)); content.addView(savedRow); gap();
                   content.addView(button("Choose / save music",() -> { Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT); i.setType("audio/*"); i.addCategory(Intent.CATEGORY_OPENABLE); i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION); startActivityForResult(i,PICK_AUDIO); }));
                   content.addView(button("Play saved track",this::playSavedAudio));
                   content.addView(button("Pause / Resume",() -> { if(player==null) playSavedAudio(); else if(playing) { player.pause(); playing=false; toast("Paused"); } else { try { player.start(); playing=true; } catch(Exception e) { toast("Playback could not start"); } } }));
                   content.addView(button("Stop",this::stopMusic));
                   content.addView(button("Forget saved track",() -> { stopMusic(); savedAudioUri=""; savedAudioName="No saved track"; prefs.edit().remove("audio_uri").remove("audio_name").apply(); navigate("Music"); }));
               }
+              private String queryDisplayName(Uri uri) {
+                  android.database.Cursor c=null;
+                  try { c=getContentResolver().query(uri,new String[]{android.provider.OpenableColumns.DISPLAY_NAME},null,null,null);
+                      if(c!=null&&c.moveToFirst()) return c.getString(0);
+                  } catch(Exception ignored) {} finally { if(c!=null)c.close(); }
+                  return uri.getLastPathSegment()==null?"Saved audio":Uri.decode(uri.getLastPathSegment());
+              }
+              private void renameSavedAudio() {
+                  if(savedAudioUri.isEmpty()) { toast("Choose a track first"); return; }
+                  EditText input=new EditText(this); input.setSingleLine(true); input.setText(savedAudioName);
+                  new AlertDialog.Builder(this).setTitle("Rename saved song").setView(input)
+                      .setNegativeButton("Cancel",null).setPositiveButton("Save",(d,w) -> {
+                          String name=input.getText().toString().trim(); if(name.isEmpty()) { toast("Name cannot be empty"); return; }
+                          savedAudioName=name; prefs.edit().putString("audio_name",savedAudioName).apply(); navigate("Music");
+                      }).show();
+              }
+
               private void playSavedAudio() {
                   if(savedAudioUri.isEmpty()) { toast("Choose a music file first"); return; }
                   try {
@@ -447,40 +507,138 @@ jobs:
                   super.onActivityResult(requestCode,resultCode,data);
                   if(requestCode==PICK_AUDIO&&resultCode==RESULT_OK&&data!=null&&data.getData()!=null) {
                       Uri uri=data.getData(); try { getContentResolver().takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION); } catch(Exception ignored) {}
-                      savedAudioUri=uri.toString(); savedAudioName=uri.getLastPathSegment()==null?"Saved audio":Uri.decode(uri.getLastPathSegment());
-                      if(savedAudioName.contains(":")) savedAudioName=savedAudioName.substring(savedAudioName.lastIndexOf(':')+1);
+                      savedAudioUri=uri.toString(); savedAudioName=queryDisplayName(uri);
+                      if(savedAudioName==null||savedAudioName.trim().isEmpty()) savedAudioName="Saved audio";
                       prefs.edit().putString("audio_uri",savedAudioUri).putString("audio_name",savedAudioName).apply();
                       navigate("Music"); playSavedAudio();
                   }
               }
               private void stopMusic() { if(player!=null) { try { player.stop(); } catch(Exception ignored) {} player.release(); player=null; } playing=false; }
 
+              private void files() {
+                  heading("File Explorer");
+                  LinearLayout choices=row();
+                  choices.addView(button("Main Storage",() -> openExplorer("Main Storage")),new LinearLayout.LayoutParams(0,-2,1));
+                  choices.addView(button("Downloads",() -> openExplorer("Downloads")),new LinearLayout.LayoutParams(0,-2,1));
+                  choices.addView(button("Apps",() -> openExplorer("Apps")),new LinearLayout.LayoutParams(0,-2,1)); content.addView(choices); gap();
+                  if(!hasStorageAccess()) {
+                      content.addView(card("Storage access needed","Allow file access so Hub can manage files in shared storage."));
+                      content.addView(button("Grant file access",this::requestStorageAccess)); return;
+                  }
+                  if(explorerSection.equals("Apps")) { showInstalledAppsInExplorer(); return; }
+                  TextView path=label(explorerDirectory.getAbsolutePath(),12); path.setTextColor(muted); content.addView(path);
+                  LinearLayout actions=row();
+                  actions.addView(button("Paste here",this::pasteFile),new LinearLayout.LayoutParams(0,-2,1));
+                  actions.addView(button("Refresh",() -> navigate("Files")),new LinearLayout.LayoutParams(0,-2,1)); content.addView(actions);
+                  if(!explorerDirectory.equals(Environment.getExternalStorageDirectory())) content.addView(button("↑  Parent folder",() -> { File parent=explorerDirectory.getParentFile(); if(parent!=null){explorerDirectory=parent;navigate("Files");} }));
+                  LinearLayout listing=col(); content.addView(listing);
+                  File[] entries=explorerDirectory.listFiles();
+                  if(entries==null) { listing.addView(card("Can't read this folder","Choose Main Storage or Downloads, or check storage permission.")); return; }
+                  java.util.Arrays.sort(entries,(a,b) -> { if(a.isDirectory()!=b.isDirectory()) return a.isDirectory()?-1:1; return a.getName().compareToIgnoreCase(b.getName()); });
+                  for(File f:entries) {
+                      LinearLayout item=row(); item.setPadding(8,5,5,5); item.setBackground(shape(panel,13));
+                      TextView name=label((f.isDirectory()?"▰  ":"▧  ")+f.getName(),14); item.addView(name,new LinearLayout.LayoutParams(0,-2,1));
+                      item.addView(button("⋮",() -> fileMenu(f)));
+                      item.setOnClickListener(v -> { if(f.isDirectory()){explorerDirectory=f;navigate("Files");} else if(f.getName().toLowerCase(Locale.ROOT).endsWith(".apk")) installApk(f); else toast("Select ⋮ for file actions"); });
+                      LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2); lp.setMargins(0,3,0,3); listing.addView(item,lp);
+                  }
+                  if(entries.length==0) listing.addView(card("Folder is empty",explorerDirectory.getName()));
+              }
+              private void openExplorer(String section) {
+                  explorerSection=section;
+                  if(section.equals("Main Storage")) explorerDirectory=Environment.getExternalStorageDirectory();
+                  else if(section.equals("Downloads")) explorerDirectory=Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+                  navigate("Files");
+              }
+              private boolean hasStorageAccess() {
+                  if(Build.VERSION.SDK_INT>=30) return Environment.isExternalStorageManager();
+                  return checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE)==PackageManager.PERMISSION_GRANTED;
+              }
+              private void requestStorageAccess() {
+                  try {
+                      if(Build.VERSION.SDK_INT>=30) { Intent i=new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,Uri.parse("package:"+getPackageName())); startActivity(i); }
+                      else requestPermissions(new String[]{Manifest.permission.READ_EXTERNAL_STORAGE,Manifest.permission.WRITE_EXTERNAL_STORAGE},501);
+                  } catch(Exception e) { toast("Storage permission settings unavailable on this device"); }
+              }
+              private void showInstalledAppsInExplorer() {
+                  content.addView(card("Installed apps","Android keeps installed app files in protected folders. Hub can list and launch apps, but cannot edit their private data."));
+                  List<ApplicationInfo> installed=getPackageManager().getInstalledApplications(PackageManager.GET_META_DATA);
+                  Collections.sort(installed,(a,b)->getPackageManager().getApplicationLabel(a).toString().compareToIgnoreCase(getPackageManager().getApplicationLabel(b).toString()));
+                  for(ApplicationInfo info:installed) {
+                      Intent launch=getPackageManager().getLaunchIntentForPackage(info.packageName); if(launch==null||info.packageName.equals(getPackageName())) continue;
+                      content.addView(button(getPackageManager().getApplicationLabel(info).toString()+"  ·  Open",() -> startActivity(launch)));
+                  }
+              }
+              private void fileMenu(File file) {
+                  String[] options={"Open","Rename","Copy","Move","Delete","Install APK"};
+                  new AlertDialog.Builder(this).setTitle(file.getName()).setItems(options,(d,which)->{
+                      switch(which) {
+                          case 0: if(file.isDirectory()){explorerDirectory=file;navigate("Files");} else if(file.getName().toLowerCase(Locale.ROOT).endsWith(".apk")) installApk(file); else toast("No viewer available for this file"); break;
+                          case 1: renameFile(file); break;
+                          case 2: clipboardFile=file; clipboardMove=false; toast("Copied. Open a destination and tap Paste here."); break;
+                          case 3: clipboardFile=file; clipboardMove=true; toast("Ready to move. Open a destination and tap Paste here."); break;
+                          case 4: confirmDelete(file); break;
+                          case 5: if(file.getName().toLowerCase(Locale.ROOT).endsWith(".apk")) installApk(file); else toast("Select an APK file to install"); break;
+                      }
+                  }).show();
+              }
+              private void renameFile(File file) {
+                  EditText input=new EditText(this); input.setSingleLine(true); input.setText(file.getName());
+                  new AlertDialog.Builder(this).setTitle("Rename file").setView(input).setNegativeButton("Cancel",null).setPositiveButton("Rename",(d,w)->{
+                      String n=input.getText().toString().trim(); if(n.isEmpty()){toast("Name cannot be empty");return;}
+                      File dest=new File(file.getParentFile(),n); if(dest.exists()){toast("A file with that name already exists");return;}
+                      if(file.renameTo(dest)) navigate("Files"); else toast("Rename failed");
+                  }).show();
+              }
+              private void confirmDelete(File file) {
+                  new AlertDialog.Builder(this).setTitle("Delete " + file.getName() + "?").setMessage("This cannot be undone.").setNegativeButton("Cancel",null).setPositiveButton("Delete",(d,w)->{
+                      if(deleteRecursively(file)) navigate("Files"); else toast("Delete failed");
+                  }).show();
+              }
+              private boolean deleteRecursively(File f) {
+                  if(f.isDirectory()){File[] children=f.listFiles(); if(children!=null) for(File child:children) if(!deleteRecursively(child)) return false;}
+                  return f.delete();
+              }
+              private void pasteFile() {
+                  if(clipboardFile==null||!clipboardFile.exists()){toast("Nothing to paste");return;}
+                  File dest=new File(explorerDirectory,clipboardFile.getName());
+                  if(dest.exists()){toast("An item with that name already exists");return;}
+                  try { copyRecursively(clipboardFile,dest); if(clipboardMove) deleteRecursively(clipboardFile); clipboardFile=null; clipboardMove=false; toast("Pasted"); navigate("Files"); }
+                  catch(Exception e){toast("Copy or move failed");}
+              }
+              private void copyRecursively(File src,File dst) throws IOException {
+                  if(src.isDirectory()){ if(!dst.mkdirs()&&!dst.isDirectory()) throw new IOException("mkdir failed"); File[] children=src.listFiles(); if(children!=null) for(File c:children) copyRecursively(c,new File(dst,c.getName())); }
+                  else Files.copy(src.toPath(),dst.toPath(),StandardCopyOption.COPY_ATTRIBUTES);
+              }
+              private void installApk(File apk) {
+                  try {
+                      if(Build.VERSION.SDK_INT>=26&&!getPackageManager().canRequestPackageInstalls()) {
+                          Intent settings=new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,Uri.parse("package:"+getPackageName())); startActivity(settings); toast("Allow installs from Hub, then select the APK again"); return;
+                      }
+                      Uri uri=androidx.core.content.FileProvider.getUriForFile(this,"com.tr4c3rz.hub.fileprovider",apk);
+                      Intent i=new Intent(Intent.ACTION_VIEW); i.setDataAndType(uri,"application/vnd.android.package-archive"); i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_ACTIVITY_NEW_TASK); startActivity(i);
+                  } catch(Exception e) { toast("Could not open APK installer"); }
+              }
+
               private void device() {
                   heading("Device information"); gap(); content.addView(card("Device model",Build.MODEL));
                   content.addView(card("Manufacturer",Build.MANUFACTURER)); content.addView(card("Android version",Build.VERSION.RELEASE));
                   content.addView(card("SDK level",String.valueOf(Build.VERSION.SDK_INT)));
-                  int b=battery(); content.addView(card("Battery",b<0?"Unavailable":b+"%")); content.addView(card("Hub version","1.2"));
+                  int b=battery(); content.addView(card("Battery",b<0?"Unavailable":b+"%")); content.addView(card("Hub version","1.3"));
               }
               private void settings() {
                   heading("Settings"); gap(); content.addView(card("Appearance","Choose the Hub color theme."));
                   content.addView(button(theme==DARK?"Switch to light theme":"Switch to dark theme",() -> { theme=theme==DARK?LIGHT:DARK; prefs.edit().putInt("theme",theme).apply(); showApp(); }));
-                  content.addView(button(immersive?"Exit full screen":"Enter full screen",this::toggleFullscreen));
                   content.addView(button("Open DuckDuckGo",() -> navigate("Browser")));
                   content.addView(button("Back to Home",() -> navigate("Home"))); gap();
-                  content.addView(card("About Hub","Version 1.2\nPackage: com.tr4c3rz.hub"));
-              }
-              private void toggleFullscreen() {
-                  if(customWebView!=null) { toast("Exit website video fullscreen first"); return; }
-                  immersive=!immersive;
-                  if(immersive) hideSystemBars(); else showSystemBars();
-                  showApp();
+                  content.addView(card("About Hub","Version 1.3\nPackage: com.tr4c3rz.hub"));
               }
               private void toast(String message) { Toast.makeText(this,message,Toast.LENGTH_SHORT).show(); }
               @Override public void onBackPressed() {
                   if(customWebView!=null) { if(customViewCallback!=null) customViewCallback.onCustomViewHidden(); return; }
-                  if(immersive && page.equals("Browser")) { immersive=false; showSystemBars(); showApp(); }
-                  else if(page.equals("Browser")&&activeWeb!=null&&activeWeb.canGoBack()) activeWeb.goBack();
-                  else if(immersive) toggleFullscreen(); else navigate("Home");
+                  if(browserFullscreen) { toggleBrowserFullscreen(); return; }
+                  if(page.equals("Browser")&&activeWeb!=null&&activeWeb.canGoBack()) activeWeb.goBack();
+                  else navigate("Home");
               }
               @Override protected void onResume() { super.onResume(); handler.removeCallbacks(clockTick); handler.post(clockTick); }
               @Override protected void onPause() { handler.removeCallbacks(clockTick); super.onPause(); }
@@ -504,6 +662,5 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: Hub-1.2-APK
+          name: Hub-1.3-APK
           path: app/build/outputs/apk/debug/app-debug.apk
-
