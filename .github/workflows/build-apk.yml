@@ -181,7 +181,7 @@ jobs:
           public class MainActivity extends Activity {
               private static final int PICK_AUDIO = 101;
               private static final int DARK = 0, LIGHT = 1;
-              private int theme = DARK, bg, panel, fg, muted, accent;
+              private int theme = DARK, bg, panel, panel2, stroke, fg, muted, accent;
               private LinearLayout root, content, browserHost, tabStrip;
               private TextView clockView, batteryView;
               private EditText addressBox;
@@ -205,8 +205,8 @@ jobs:
               private View customWebView;
               private android.webkit.WebChromeClient.CustomViewCallback customViewCallback;
               private android.widget.FrameLayout fullscreenContainer;
-              private String savedAudioUri = "";
-              private String savedAudioName = "No saved track";
+              private final ArrayList<String[]> songs = new ArrayList<>();
+              private int currentSong = -1;
               private String page = "Home";
               private SharedPreferences prefs;
 
@@ -256,8 +256,7 @@ jobs:
                   super.onCreate(state);
                   prefs = getSharedPreferences("hub", MODE_PRIVATE);
                   theme = prefs.getInt("theme", DARK);
-                  savedAudioUri = prefs.getString("audio_uri", "");
-                  savedAudioName = prefs.getString("audio_name", "No saved track");
+                  loadSongs();
                   applyTheme();
                   getWindow().setStatusBarColor(bg);
                   getWindow().setNavigationBarColor(bg);
@@ -267,11 +266,11 @@ jobs:
 
               private void applyTheme() {
                   if (theme == LIGHT) {
-                      bg = Color.rgb(239,241,248); panel = Color.WHITE;
+                      bg = Color.rgb(239,241,248); panel = Color.WHITE; panel2 = Color.rgb(236,238,248); stroke = Color.rgb(219,222,238);
                       fg = Color.rgb(24,27,40); muted = Color.rgb(105,110,125);
                       accent = Color.rgb(112,79,225);
                   } else {
-                      bg = Color.rgb(9,11,19); panel = Color.rgb(22,25,39);
+                      bg = Color.rgb(9,11,19); panel = Color.rgb(20,23,36); panel2 = Color.rgb(31,35,54); stroke = Color.rgb(43,48,72);
                       fg = Color.WHITE; muted = Color.rgb(165,171,190);
                       accent = Color.rgb(145,105,255);
                   }
@@ -287,6 +286,33 @@ jobs:
               private GradientDrawable shape(int color, int radius) {
                   GradientDrawable d = new GradientDrawable(); d.setColor(color); d.setCornerRadius(radius); return d;
               }
+              private GradientDrawable outlined(int fill, int radius, int strokeColor) {
+                  GradientDrawable d = new GradientDrawable(); d.setColor(fill); d.setCornerRadius(radius); d.setStroke(2, strokeColor); return d;
+              }
+              private void styleButton(Button b) {
+                  b.setMinHeight(0); b.setMinimumHeight(0); b.setMinWidth(0); b.setMinimumWidth(0);
+                  b.setPadding(24,12,24,12); b.setTextSize(14); b.setTypeface(Typeface.DEFAULT, Typeface.BOLD); b.setStateListAnimator(null);
+              }
+              private Button ghost(String title, Runnable click) {
+                  Button b = button(title, click); b.setBackground(outlined(panel2,22,stroke)); b.setTextColor(fg); return b;
+              }
+              private Button chip(String title, boolean on, Runnable click) { return on ? button(title, click) : ghost(title, click); }
+              private void styleInput(EditText e) {
+                  e.setTextColor(fg); e.setHintTextColor(muted); e.setTextSize(15);
+                  e.setBackground(outlined(panel,22,stroke)); e.setPadding(22,14,22,14);
+              }
+              private LinearLayout tile(String title, String sub) {
+                  LinearLayout t = col(); t.setPadding(22,20,22,20); t.setBackground(outlined(panel,24,stroke));
+                  TextView a = label(title,17); a.setPadding(0,0,0,0); t.addView(a);
+                  TextView b = label(sub,12); b.setTextColor(muted); b.setTypeface(Typeface.DEFAULT); b.setPadding(0,5,0,0); t.addView(b);
+                  t.setOnClickListener(v -> navigate(title));
+                  t.setAlpha(0f); t.setTranslationY(12f); t.animate().alpha(1f).translationY(0f).setDuration(240).start();
+                  return t;
+              }
+              private LinearLayout.LayoutParams tileParams(boolean left) {
+                  LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0,-2,1); p.setMargins(left?0:7,7,left?7:0,7); return p;
+              }
+
               private TextView label(String value, int size) {
                   TextView t = new TextView(this); t.setText(value); t.setTextSize(size);
                   t.setTextColor(fg); t.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
@@ -296,45 +322,61 @@ jobs:
               private LinearLayout row() { LinearLayout l = new LinearLayout(this); l.setOrientation(0); l.setGravity(Gravity.CENTER_VERTICAL); return l; }
               private Button button(String title, Runnable click) {
                   Button b = new Button(this); b.setText(title); b.setTextColor(Color.WHITE);
-                  b.setAllCaps(false); b.setBackground(shape(accent,16));
+                  b.setAllCaps(false); b.setBackground(shape(accent,22)); styleButton(b);
                   b.setOnClickListener(v -> { b.animate().scaleX(0.96f).scaleY(0.96f).setDuration(75).withEndAction(() -> b.animate().scaleX(1f).scaleY(1f).setDuration(110).start()).start(); click.run(); });
                   return b;
               }
               private void gap() { View v = new View(this); content.addView(v,new LinearLayout.LayoutParams(1,9)); }
-              private void heading(String s) { content.addView(label(s,25)); }
-              private TextView card(String title, String subtitle) {
-                  TextView t = label(title + "\n" + subtitle,16); t.setBackground(shape(panel,18));
-                  t.setPadding(18,17,18,17); LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1,-2);
-                  p.setMargins(0,4,0,4); t.setLayoutParams(p);
-                  t.setAlpha(0f); t.setTranslationY(12f); t.animate().alpha(1f).translationY(0f).setDuration(240).start();
-                  return t;
+              private void heading(String s) {
+                  TextView t = label(s,27); t.setPadding(4,6,4,0); content.addView(t);
+                  String sub = "";
+                  switch (s) {
+                      case "Welcome to Hub": sub = "Everything on your Quest, in one place"; break;
+                      case "Apps": sub = "Installed on this device"; break;
+                      case "Games": sub = "Your installed games"; break;
+                      case "Browser": sub = "Search and browse the web"; break;
+                      case "Music": sub = "Your saved songs"; break;
+                      case "File Explorer": sub = "Browse and manage your files"; break;
+                      case "Device information": sub = "About this headset"; break;
+                      default: break;
+                  }
+                  if (!sub.isEmpty()) { TextView st = label(sub,13); st.setTextColor(muted); st.setTypeface(Typeface.DEFAULT); st.setPadding(4,0,4,10); content.addView(st); }
+              }
+              private LinearLayout card(String title, String subtitle) {
+                  LinearLayout c = col(); c.setBackground(outlined(panel,22,stroke)); c.setPadding(22,18,22,18);
+                  TextView t = label(title,16); t.setPadding(0,0,0,0); c.addView(t);
+                  TextView s = label(subtitle,13); s.setTextColor(muted); s.setTypeface(Typeface.DEFAULT); s.setPadding(0,6,0,0); c.addView(s);
+                  LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1,-2); p.setMargins(0,5,0,5); c.setLayoutParams(p);
+                  c.setAlpha(0f); c.setTranslationY(12f); c.animate().alpha(1f).translationY(0f).setDuration(240).start();
+                  return c;
               }
 
               private void showApp() {
                   applyTheme(); root = col(); root.setBackgroundColor(bg);
-                  LinearLayout top = row(); top.setPadding(12,5,12,5); top.setBackgroundColor(panel);
-                  TextView logo = label("HUB",23); logo.setTextColor(accent);
+                  LinearLayout top = row(); top.setPadding(20,9,20,9); top.setBackgroundColor(panel);
+                  TextView logo = label("HUB",24); logo.setTextColor(accent); logo.setLetterSpacing(0.18f);
                   top.addView(logo,new LinearLayout.LayoutParams(0,-2,1));
-                  root.addView(top,new LinearLayout.LayoutParams(-1,-2));
+                  TextView ver = label("v1.3.3",12); ver.setTextColor(muted); top.addView(ver); root.addView(top,new LinearLayout.LayoutParams(-1,-2)); View hair = new View(this); hair.setBackgroundColor(stroke); root.addView(hair,new LinearLayout.LayoutParams(-1,1));
 
                   LinearLayout body = row(); ScrollView navScroll = new ScrollView(this);
-                  LinearLayout nav = col(); nav.setPadding(6,9,6,9); nav.setBackgroundColor(panel);
-                  String[] pages = {"Home","Apps","Games","Browser","Music","Files","Device","Settings"};
+                  LinearLayout nav = col(); nav.setPadding(6,9,6,9); nav.setBackgroundColor(accent);
+                  String[] pages = {"Home","Apps","Games","Browser","Music","Files","Device"};
                   int[] iconIds = {R.drawable.hub_home,R.drawable.hub_app,R.drawable.hub_games,
                       R.drawable.hub_browser,R.drawable.hub_songs,R.drawable.hub_files,
-                      R.drawable.hub_info,android.R.drawable.ic_menu_preferences};
-                  String[] hints = {"Home","Apps","Games","Browser","Music","File Explorer","Device information","Settings"};
+                      R.drawable.hub_info};
+                  String[] hints = {"Home","Apps","Games","Browser","Music","File Explorer","Device information"};
                   for (int n=0;n<pages.length;n++) {
                       final String p=pages[n]; ImageView item = new ImageView(this);
                       item.setImageResource(iconIds[n]); item.setScaleType(ImageView.ScaleType.FIT_CENTER);
-                      item.setPadding(14,14,14,14); item.setContentDescription(hints[n]);
-                      item.setBackground(shape(page.equals(p) ? accent : panel,14));
-                      item.setAlpha(page.equals(p) ? 1f : 0.82f);
-                      LinearLayout.LayoutParams ip = new LinearLayout.LayoutParams(-1,54); ip.setMargins(0,4,0,4); nav.addView(item,ip);
+                      item.setPadding(13,13,13,13); item.setContentDescription(hints[n]);
+                      boolean sel = page.equals(p);
+                      item.setBackground(shape(sel ? Color.WHITE : Color.TRANSPARENT,20));
+                      item.setColorFilter(sel ? accent : Color.WHITE);
+                      LinearLayout.LayoutParams ip = new LinearLayout.LayoutParams(-1,58); ip.setMargins(0,5,0,5); nav.addView(item,ip);
                       item.setOnClickListener(v -> { page = p; showApp(); });
                   }
                   navScroll.addView(nav); body.addView(navScroll,new LinearLayout.LayoutParams(76,-1));
-                  ScrollView scroller = new ScrollView(this); content = col(); content.setPadding(13,12,13,16);
+                  ScrollView scroller = new ScrollView(this); content = col(); content.setPadding(20,14,20,20);
                   scroller.addView(content); body.addView(scroller,new LinearLayout.LayoutParams(0,-1,1));
                   root.addView(body,new LinearLayout.LayoutParams(-1,0,1)); setContentView(root);
                   renderPage();
@@ -350,25 +392,33 @@ jobs:
                   switch(page) {
                       case "Apps": apps(false); break; case "Games": apps(true); break; case "Browser": browser(); break;
                       case "Music": music(); break; case "Device": device(); break;
-                      case "Settings": settings(); break; case "Files": files(); break; default: home();
+                      case "Files": files(); break; default: home();
                   }
               }
               private void navigate(String p) { page = p; showApp(); }
               private void home() {
-                  heading("Welcome to Hub"); gap(); clockView = label("Loading clock…",22); content.addView(clockView);
-                  batteryView = label("Battery…",16); content.addView(batteryView); updateHomeStatus(); gap();
-                  content.addView(card("Your Quest dashboard","Apps, web browsing, music and device information in one place.")); gap();
-                  content.addView(button("Browse the web",() -> navigate("Browser")));
-                  content.addView(button("Installed apps",() -> navigate("Apps")));
-                  content.addView(button("Music player",() -> navigate("Music")));
-                  content.addView(button("File Explorer",() -> navigate("Files")));
+                  heading("Welcome to Hub"); gap();
+                  LinearLayout hero = col(); hero.setPadding(26,24,26,24);
+                  GradientDrawable hg = new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{accent, Color.rgb(84,56,196)});
+                  hg.setCornerRadius(28); hero.setBackground(hg);
+                  clockView = label("Loading clock…",21); clockView.setTextColor(Color.WHITE); clockView.setPadding(0,0,0,0); hero.addView(clockView);
+                  batteryView = label("Battery…",14); batteryView.setTextColor(Color.argb(220,255,255,255)); batteryView.setPadding(0,8,0,0); hero.addView(batteryView);
+                  LinearLayout.LayoutParams hp = new LinearLayout.LayoutParams(-1,-2); hp.setMargins(0,6,0,14); content.addView(hero,hp);
+                  updateHomeStatus();
+                  String[][] tiles = {{"Browser","Search the web"},{"Apps","Installed apps"},{"Games","Installed games"},{"Music","Your saved songs"},{"Files","File Explorer"},{"Device","About this headset"}};
+                  for (int n=0;n<tiles.length;n+=2) {
+                      LinearLayout r = row();
+                      r.addView(tile(tiles[n][0],tiles[n][1]),tileParams(true));
+                      r.addView(tile(tiles[n+1][0],tiles[n+1][1]),tileParams(false));
+                      content.addView(r,new LinearLayout.LayoutParams(-1,-2));
+                  }
               }
 
               private void apps(boolean gamesOnly) {
                   heading(gamesOnly ? "Games" : "Apps"); gap();
                   EditText search = new EditText(this);
                   search.setSingleLine(true); search.setHint(gamesOnly ? "Search installed games" : "Search installed apps");
-                  search.setTextColor(fg); search.setHintTextColor(muted); search.setBackground(shape(panel,14)); content.addView(search);
+                  search.setTextColor(fg); search.setHintTextColor(muted); styleInput(search); content.addView(search);
                   LinearLayout list = col(); content.addView(list);
                   Runnable refresh = () -> {
                       list.removeAllViews(); PackageManager pm = getPackageManager();
@@ -381,8 +431,8 @@ jobs:
                           boolean isGame = Build.VERSION.SDK_INT >= 26 && info.category == ApplicationInfo.CATEGORY_GAME;
                           if (gamesOnly != isGame) continue;
                           String name = pm.getApplicationLabel(info).toString(); if (!name.toLowerCase(Locale.ROOT).contains(q)) continue;
-                          LinearLayout r = row(); r.setPadding(9,7,9,7); r.setBackground(shape(panel,15));
-                          ImageView icon = new ImageView(this); icon.setImageDrawable(pm.getApplicationIcon(info)); r.addView(icon,new LinearLayout.LayoutParams(42,42));
+                          LinearLayout r = row(); r.setPadding(14,10,14,10); r.setBackground(outlined(panel,20,stroke));
+                          ImageView icon = new ImageView(this); icon.setImageDrawable(pm.getApplicationIcon(info)); r.addView(icon,new LinearLayout.LayoutParams(48,48));
                           r.addView(label(name,14),new LinearLayout.LayoutParams(0,-2,1));
                           r.addView(button("Open",() -> { try { startActivity(launch); } catch(Exception e) { toast("Unable to open"); } }));
                           LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(-1,-2); rp.setMargins(0,4,0,4); list.addView(r,rp);
@@ -447,9 +497,9 @@ jobs:
                   if (tabStrip == null) return; tabStrip.removeAllViews();
                   for (int i=0;i<tabs.size();i++) {
                       final int index=i; BrowserTab t=tabs.get(i); LinearLayout item=row();
-                      item.setPadding(5,1,5,1); item.setBackground(shape(i==activeTab?accent:panel,11));
-                      TextView title=label(shortName(t.title),12); title.setOnClickListener(v -> switchTab(index)); item.addView(title);
-                      TextView close=label(" × ",14); close.setOnClickListener(v -> closeTab(index)); item.addView(close);
+                      item.setPadding(10,2,8,2); item.setBackground(outlined(i==activeTab?accent:panel2,18,i==activeTab?accent:stroke));
+                      TextView title=label(shortName(t.title),12); title.setTextColor(i==activeTab?Color.WHITE:fg); title.setOnClickListener(v -> switchTab(index)); item.addView(title);
+                      TextView close=label(" × ",14); close.setTextColor(i==activeTab?Color.WHITE:muted); close.setOnClickListener(v -> closeTab(index)); item.addView(close);
                       LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-2,-2); p.setMargins(3,0,3,0); tabStrip.addView(item,p);
                   }
               }
@@ -473,14 +523,14 @@ jobs:
               private void browser() {
                   heading("Browser"); gap(); LinearLayout addressRow=row();
                   addressBox=new EditText(this); addressBox.setSingleLine(true); addressBox.setTextColor(fg); addressBox.setHintTextColor(muted);
-                  addressBox.setHint("Search DuckDuckGo or enter a URL"); addressBox.setText(tabs.get(activeTab).url); addressBox.setBackground(shape(panel,13));
+                  addressBox.setHint("Search DuckDuckGo or enter a URL"); addressBox.setText(tabs.get(activeTab).url); styleInput(addressBox);
                   addressRow.addView(addressBox,new LinearLayout.LayoutParams(0,-2,1)); addressRow.addView(button("Go",this::loadAddress)); content.addView(addressRow);
                   LinearLayout controls=row();
-                  controls.addView(button("‹",() -> { if(activeWeb!=null&&activeWeb.canGoBack()) activeWeb.goBack(); }),new LinearLayout.LayoutParams(0,-2,1));
-                  controls.addView(button("›",() -> { if(activeWeb!=null&&activeWeb.canGoForward()) activeWeb.goForward(); }),new LinearLayout.LayoutParams(0,-2,1));
-                  controls.addView(button("↻",() -> { if(activeWeb!=null) activeWeb.reload(); }),new LinearLayout.LayoutParams(0,-2,1));
-                  controls.addView(button("⌂",this::loadBrowserHome),new LinearLayout.LayoutParams(0,-2,1));
-                  controls.addView(button("Fullscreen",this::toggleBrowserFullscreen),new LinearLayout.LayoutParams(0,-2,2));
+                  controls.addView(ghost("‹",() -> { if(activeWeb!=null&&activeWeb.canGoBack()) activeWeb.goBack(); }),new LinearLayout.LayoutParams(0,-2,1));
+                  controls.addView(ghost("›",() -> { if(activeWeb!=null&&activeWeb.canGoForward()) activeWeb.goForward(); }),new LinearLayout.LayoutParams(0,-2,1));
+                  controls.addView(ghost("↻",() -> { if(activeWeb!=null) activeWeb.reload(); }),new LinearLayout.LayoutParams(0,-2,1));
+                  controls.addView(ghost("⌂",this::loadBrowserHome),new LinearLayout.LayoutParams(0,-2,1));
+                  controls.addView(ghost("Fullscreen",this::toggleBrowserFullscreen),new LinearLayout.LayoutParams(0,-2,2));
                   controls.addView(button("+",this::newTab),new LinearLayout.LayoutParams(0,-2,1)); content.addView(controls);
                   HorizontalScrollView hs=new HorizontalScrollView(this); hs.setHorizontalScrollBarEnabled(false); tabStrip=row(); hs.addView(tabStrip); content.addView(hs); refreshTabs();
                   browserHost=col(); browserHost.setBackgroundColor(Color.WHITE); content.addView(browserHost,new LinearLayout.LayoutParams(-1,0,1)); showActiveTab();
@@ -521,16 +571,48 @@ jobs:
                   ((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(addressBox.getWindowToken(),0); addressBox.clearFocus();
               }
 
+              private void loadSongs() {
+                  songs.clear();
+                  try {
+                      org.json.JSONArray a = new org.json.JSONArray(prefs.getString("songs","[]"));
+                      for (int n=0;n<a.length();n++) { org.json.JSONObject o=a.getJSONObject(n); songs.add(new String[]{o.getString("uri"),o.getString("name")}); }
+                  } catch(Exception ignored) {}
+                  String oldUri = prefs.getString("audio_uri","");
+                  if (!oldUri.isEmpty()) {
+                      boolean has=false; for (String[] s : songs) if (s[0].equals(oldUri)) has=true;
+                      if (!has) songs.add(new String[]{oldUri,prefs.getString("audio_name","Saved audio")});
+                      prefs.edit().remove("audio_uri").remove("audio_name").apply();
+                      persistSongs();
+                  }
+              }
+              private void persistSongs() {
+                  org.json.JSONArray a = new org.json.JSONArray();
+                  try { for (String[] s : songs) { org.json.JSONObject o=new org.json.JSONObject(); o.put("uri",s[0]); o.put("name",s[1]); a.put(o); } } catch(Exception ignored) {}
+                  prefs.edit().putString("songs",a.toString()).apply();
+              }
+
               private void music() {
                   heading("Music"); gap();
-                  LinearLayout savedRow=row(); savedRow.setBackground(shape(panel,16));
-                  TextView savedLabel=label("♫  " + savedAudioName,15); savedRow.addView(savedLabel,new LinearLayout.LayoutParams(0,-2,1));
-                  savedRow.addView(button("✎",this::renameSavedAudio)); content.addView(savedRow); gap();
-                  content.addView(button("Choose / save music",() -> { Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT); i.setType("audio/*"); i.addCategory(Intent.CATEGORY_OPENABLE); i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION); startActivityForResult(i,PICK_AUDIO); }));
-                  content.addView(button("Play saved track",this::playSavedAudio));
-                  content.addView(button("Pause / Resume",() -> { if(player==null) playSavedAudio(); else if(playing) { player.pause(); playing=false; toast("Paused"); } else { try { player.start(); playing=true; } catch(Exception e) { toast("Playback could not start"); } } }));
-                  content.addView(button("Stop",this::stopMusic));
-                  content.addView(button("Forget saved track",() -> { stopMusic(); savedAudioUri=""; savedAudioName="No saved track"; prefs.edit().remove("audio_uri").remove("audio_name").apply(); navigate("Music"); }));
+                  content.addView(button("Add songs",() -> {
+                      Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT); i.setType("audio/*"); i.addCategory(Intent.CATEGORY_OPENABLE);
+                      i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true);
+                      i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+                      startActivityForResult(i,PICK_AUDIO);
+                  }));
+                  gap();
+                  if (songs.isEmpty()) content.addView(card("No saved songs","Tap Add songs to save one or more tracks."));
+                  for (int n=0;n<songs.size();n++) {
+                      final int idx=n;
+                      LinearLayout r=row(); r.setPadding(14,9,10,9); r.setBackground(outlined(panel,20,idx==currentSong&&playing?accent:stroke));
+                      r.addView(label((idx==currentSong&&playing?"▶  ":"♫  ")+songs.get(n)[1],15),new LinearLayout.LayoutParams(0,-2,1));
+                      r.addView(button("Play",() -> playSong(idx)));
+                      r.addView(ghost("✎",() -> renameSong(idx)));
+                      r.addView(ghost("✕",() -> removeSong(idx)));
+                      LinearLayout.LayoutParams rp=new LinearLayout.LayoutParams(-1,-2); rp.setMargins(0,4,0,4); content.addView(r,rp);
+                  }
+                  gap();
+                  content.addView(ghost("Pause / Resume",() -> { if(player==null) playSong(currentSong>=0?currentSong:0); else if(playing) { player.pause(); playing=false; toast("Paused"); } else { try { player.start(); playing=true; } catch(Exception e) { toast("Playback could not start"); } } }));
+                  content.addView(ghost("Stop",this::stopMusic));
               }
               private String queryDisplayName(Uri uri) {
                   android.database.Cursor c=null;
@@ -539,44 +621,59 @@ jobs:
                   } catch(Exception ignored) {} finally { if(c!=null)c.close(); }
                   return uri.getLastPathSegment()==null?"Saved audio":Uri.decode(uri.getLastPathSegment());
               }
-              private void renameSavedAudio() {
-                  if(savedAudioUri.isEmpty()) { toast("Choose a track first"); return; }
-                  EditText input=new EditText(this); input.setSingleLine(true); input.setText(savedAudioName);
+              private void renameSong(int idx) {
+                  if(idx<0||idx>=songs.size()) return;
+                  EditText input=new EditText(this); input.setSingleLine(true); input.setText(songs.get(idx)[1]);
                   new AlertDialog.Builder(this).setTitle("Rename saved song").setView(input)
                       .setNegativeButton("Cancel",null).setPositiveButton("Save",(d,w) -> {
                           String name=input.getText().toString().trim(); if(name.isEmpty()) { toast("Name cannot be empty"); return; }
-                          savedAudioName=name; prefs.edit().putString("audio_name",savedAudioName).apply(); navigate("Music");
+                          songs.get(idx)[1]=name; persistSongs(); navigate("Music");
                       }).show();
               }
-
-              private void playSavedAudio() {
-                  if(savedAudioUri.isEmpty()) { toast("Choose a music file first"); return; }
+              private void removeSong(int idx) {
+                  if(idx<0||idx>=songs.size()) return;
+                  if(idx==currentSong) { stopMusic(); currentSong=-1; } else if(idx<currentSong) currentSong--;
+                  songs.remove(idx); persistSongs(); navigate("Music");
+              }
+              private void playSong(int idx) {
+                  if(idx<0||idx>=songs.size()) { toast("Add a song first"); return; }
+                  final String[] s=songs.get(idx);
                   try {
-                      stopMusic(); player=new MediaPlayer(); player.setDataSource(this,Uri.parse(savedAudioUri));
-                      player.setOnPreparedListener(mp -> { mp.start(); playing=true; toast("Playing " + savedAudioName); });
+                      stopMusic(); currentSong=idx; player=new MediaPlayer(); player.setDataSource(this,Uri.parse(s[0]));
+                      player.setOnPreparedListener(mp -> { mp.start(); playing=true; toast("Playing " + s[1]); });
                       player.setOnCompletionListener(mp -> playing=false);
                       player.setOnErrorListener((mp,what,extra) -> { stopMusic(); toast("Audio could not be played"); return true; });
                       player.prepareAsync();
-                  } catch(Exception e) { stopMusic(); toast("Saved file unavailable. Choose it again."); }
+                  } catch(Exception e) { stopMusic(); toast("Saved file unavailable. Add it again."); }
               }
               @Override protected void onActivityResult(int requestCode,int resultCode,Intent data) {
                   super.onActivityResult(requestCode,resultCode,data);
-                  if(requestCode==PICK_AUDIO&&resultCode==RESULT_OK&&data!=null&&data.getData()!=null) {
-                      Uri uri=data.getData(); try { getContentResolver().takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION); } catch(Exception ignored) {}
-                      savedAudioUri=uri.toString(); savedAudioName=queryDisplayName(uri);
-                      if(savedAudioName==null||savedAudioName.trim().isEmpty()) savedAudioName="Saved audio";
-                      prefs.edit().putString("audio_uri",savedAudioUri).putString("audio_name",savedAudioName).apply();
-                      navigate("Music"); playSavedAudio();
+                  if(requestCode==PICK_AUDIO&&resultCode==RESULT_OK&&data!=null) {
+                      ArrayList<Uri> picked=new ArrayList<>();
+                      if(data.getClipData()!=null) { for(int n=0;n<data.getClipData().getItemCount();n++) picked.add(data.getClipData().getItemAt(n).getUri()); }
+                      else if(data.getData()!=null) picked.add(data.getData());
+                      int added=0;
+                      for(Uri uri : picked) {
+                          if(uri==null) continue;
+                          try { getContentResolver().takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION); } catch(Exception ignored) {}
+                          String u=uri.toString(); boolean dup=false;
+                          for(String[] s : songs) if(s[0].equals(u)) dup=true;
+                          if(dup) continue;
+                          String name=queryDisplayName(uri);
+                          if(name==null||name.trim().isEmpty()) name="Saved audio";
+                          songs.add(new String[]{u,name}); added++;
+                      }
+                      persistSongs(); navigate("Music");
+                      if(added==1) playSong(songs.size()-1);
                   }
               }
               private void stopMusic() { if(player!=null) { try { player.stop(); } catch(Exception ignored) {} player.release(); player=null; } playing=false; }
-
               private void files() {
                   heading("File Explorer");
                   LinearLayout choices=row();
-                  choices.addView(button("Main Storage",() -> openExplorer("Main Storage")),new LinearLayout.LayoutParams(0,-2,1));
-                  choices.addView(button("Downloads",() -> openExplorer("Downloads")),new LinearLayout.LayoutParams(0,-2,1));
-                  choices.addView(button("Apps",() -> openExplorer("Apps")),new LinearLayout.LayoutParams(0,-2,1)); content.addView(choices); gap();
+                  choices.addView(chip("Main Storage",explorerSection.equals("Main Storage"),() -> openExplorer("Main Storage")),new LinearLayout.LayoutParams(0,-2,1));
+                  choices.addView(chip("Downloads",explorerSection.equals("Downloads"),() -> openExplorer("Downloads")),new LinearLayout.LayoutParams(0,-2,1));
+                  choices.addView(chip("Apps",explorerSection.equals("Apps"),() -> openExplorer("Apps")),new LinearLayout.LayoutParams(0,-2,1)); content.addView(choices); gap();
                   if(!hasStorageAccess()) {
                       content.addView(card("Storage access needed","Allow file access so Hub can manage files in shared storage."));
                       content.addView(button("Grant file access",this::requestStorageAccess)); return;
@@ -584,17 +681,17 @@ jobs:
                   if(explorerSection.equals("Apps")) { showInstalledAppsInExplorer(); return; }
                   TextView path=label(explorerDirectory.getAbsolutePath(),12); path.setTextColor(muted); content.addView(path);
                   LinearLayout actions=row();
-                  actions.addView(button("Paste here",this::pasteFile),new LinearLayout.LayoutParams(0,-2,1));
-                  actions.addView(button("Refresh",() -> navigate("Files")),new LinearLayout.LayoutParams(0,-2,1)); content.addView(actions);
-                  if(!explorerDirectory.equals(Environment.getExternalStorageDirectory())) content.addView(button("↑  Parent folder",() -> { File parent=explorerDirectory.getParentFile(); if(parent!=null){explorerDirectory=parent;navigate("Files");} }));
+                  actions.addView(ghost("Paste here",this::pasteFile),new LinearLayout.LayoutParams(0,-2,1));
+                  actions.addView(ghost("Refresh",() -> navigate("Files")),new LinearLayout.LayoutParams(0,-2,1)); content.addView(actions);
+                  if(!explorerDirectory.equals(Environment.getExternalStorageDirectory())) content.addView(ghost("↑  Parent folder",() -> { File parent=explorerDirectory.getParentFile(); if(parent!=null){explorerDirectory=parent;navigate("Files");} }));
                   LinearLayout listing=col(); content.addView(listing);
                   File[] entries=explorerDirectory.listFiles();
                   if(entries==null) { listing.addView(card("Can't read this folder","Choose Main Storage or Downloads, or check storage permission.")); return; }
                   java.util.Arrays.sort(entries,(a,b) -> { if(a.isDirectory()!=b.isDirectory()) return a.isDirectory()?-1:1; return a.getName().compareToIgnoreCase(b.getName()); });
                   for(File f:entries) {
-                      LinearLayout item=row(); item.setPadding(8,5,5,5); item.setBackground(shape(panel,13));
+                      LinearLayout item=row(); item.setPadding(14,8,8,8); item.setBackground(outlined(panel,18,stroke));
                       TextView name=label((f.isDirectory()?"▰  ":"▧  ")+f.getName(),14); item.addView(name,new LinearLayout.LayoutParams(0,-2,1));
-                      item.addView(button("⋮",() -> fileMenu(f)));
+                      item.addView(ghost("⋮",() -> fileMenu(f)));
                       item.setOnClickListener(v -> { if(f.isDirectory()){explorerDirectory=f;navigate("Files");} else if(f.getName().toLowerCase(Locale.ROOT).endsWith(".apk")) installApk(f); else toast("Select ⋮ for file actions"); });
                       LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2); lp.setMargins(0,3,0,3); listing.addView(item,lp);
                   }
@@ -622,7 +719,7 @@ jobs:
                   Collections.sort(installed,(a,b)->getPackageManager().getApplicationLabel(a).toString().compareToIgnoreCase(getPackageManager().getApplicationLabel(b).toString()));
                   for(ApplicationInfo info:installed) {
                       Intent launch=getPackageManager().getLaunchIntentForPackage(info.packageName); if(launch==null||info.packageName.equals(getPackageName())) continue;
-                      content.addView(button(getPackageManager().getApplicationLabel(info).toString()+"  ·  Open",() -> startActivity(launch)));
+                      content.addView(ghost(getPackageManager().getApplicationLabel(info).toString()+"  ·  Open",() -> startActivity(launch)));
                   }
               }
               private void fileMenu(File file) {
@@ -680,15 +777,9 @@ jobs:
                   heading("Device information"); gap(); content.addView(card("Device model",Build.MODEL));
                   content.addView(card("Manufacturer",Build.MANUFACTURER)); content.addView(card("Android version",Build.VERSION.RELEASE));
                   content.addView(card("SDK level",String.valueOf(Build.VERSION.SDK_INT)));
-                  int b=battery(); content.addView(card("Battery",b<0?"Unavailable":b+"%")); content.addView(card("Hub version","1.3"));
+                  int b=battery(); content.addView(card("Battery",b<0?"Unavailable":b+"%")); content.addView(card("Hub version","1.3.3"));
               }
-              private void settings() {
-                  heading("Settings"); gap(); content.addView(card("Appearance","Choose the Hub color theme."));
-                  content.addView(button(theme==DARK?"Switch to light theme":"Switch to dark theme",() -> { theme=theme==DARK?LIGHT:DARK; prefs.edit().putInt("theme",theme).apply(); showApp(); }));
-                  content.addView(button("Open DuckDuckGo",() -> navigate("Browser")));
-                  content.addView(button("Back to Home",() -> navigate("Home"))); gap();
-                  content.addView(card("About Hub","Version 1.3\nPackage: com.tr4c3rz.hub"));
-              }
+
               private void toast(String message) { Toast.makeText(this,message,Toast.LENGTH_SHORT).show(); }
               @Override public void onBackPressed() {
                   if(customWebView!=null) { if(customViewCallback!=null) customViewCallback.onCustomViewHidden(); return; }
