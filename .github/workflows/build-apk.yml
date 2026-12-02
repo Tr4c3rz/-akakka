@@ -1,4 +1,4 @@
-name: Build Hub 1.3.3 APK
+name: Build Hub 1.3.5 APK
 
 on:
   workflow_dispatch:
@@ -7,7 +7,7 @@ on:
 
 jobs:
   build:
-    name: Build Hub 1.3.3 for Meta Quest
+    name: Build Hub 1.3.5 for Meta Quest
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -73,8 +73,8 @@ jobs:
                   applicationId 'com.tr4c3rz.hub'
                   minSdk 29
                   targetSdk 32
-                  versionCode 6
-                  versionName '1.3.3'
+                  versionCode 7
+                  versionName '1.3.5'
               }
               compileOptions {
                   sourceCompatibility JavaVersion.VERSION_17
@@ -206,7 +206,15 @@ jobs:
               private android.webkit.WebChromeClient.CustomViewCallback customViewCallback;
               private android.widget.FrameLayout fullscreenContainer;
               private final ArrayList<String[]> songs = new ArrayList<>();
-              private int currentSong = -1;
+              private static class Playlist { String name = ""; final ArrayList<String> uris = new ArrayList<>(); }
+              private final ArrayList<Playlist> playlists = new ArrayList<>();
+              private int openPlaylist = -1;
+              private boolean shuffleOn = false, loopOn = false;
+              private final ArrayList<String> queue = new ArrayList<>();
+              private final ArrayList<String> queueSource = new ArrayList<>();
+              private int queuePos = -1, skipFailures = 0;
+              private String queueLabel = "";
+              private TextView nowPlayingView;
               private String page = "Home";
               private SharedPreferences prefs;
 
@@ -256,7 +264,8 @@ jobs:
                   super.onCreate(state);
                   prefs = getSharedPreferences("hub", MODE_PRIVATE);
                   theme = prefs.getInt("theme", DARK);
-                  loadSongs();
+                  loadSongs(); loadPlaylists();
+                  shuffleOn = prefs.getBoolean("shuffle", false); loopOn = prefs.getBoolean("loop", false);
                   applyTheme();
                   getWindow().setStatusBarColor(bg);
                   getWindow().setNavigationBarColor(bg);
@@ -356,7 +365,7 @@ jobs:
                   LinearLayout top = row(); top.setPadding(20,9,20,9); top.setBackgroundColor(panel);
                   TextView logo = label("HUB",24); logo.setTextColor(accent); logo.setLetterSpacing(0.18f);
                   top.addView(logo,new LinearLayout.LayoutParams(0,-2,1));
-                  TextView ver = label("v1.3.3",12); ver.setTextColor(muted); top.addView(ver); root.addView(top,new LinearLayout.LayoutParams(-1,-2)); View hair = new View(this); hair.setBackgroundColor(stroke); root.addView(hair,new LinearLayout.LayoutParams(-1,1));
+                  TextView ver = label("v1.3.5",12); ver.setTextColor(muted); top.addView(ver); root.addView(top,new LinearLayout.LayoutParams(-1,-2)); View hair = new View(this); hair.setBackgroundColor(stroke); root.addView(hair,new LinearLayout.LayoutParams(-1,1));
 
                   LinearLayout body = row(); ScrollView navScroll = new ScrollView(this);
                   LinearLayout nav = col(); nav.setPadding(6,9,6,9); nav.setBackgroundColor(accent);
@@ -388,7 +397,7 @@ jobs:
                   if (batteryView != null) { int b = battery(); batteryView.setText(b < 0 ? "Battery unavailable" : "Battery  •  " + b + "%"); }
               }
               private void renderPage() {
-                  clockView = null; batteryView = null;
+                  clockView = null; batteryView = null; nowPlayingView = null;
                   switch(page) {
                       case "Apps": apps(false); break; case "Games": apps(true); break; case "Browser": browser(); break;
                       case "Music": music(); break; case "Device": device(); break;
@@ -590,29 +599,277 @@ jobs:
                   try { for (String[] s : songs) { org.json.JSONObject o=new org.json.JSONObject(); o.put("uri",s[0]); o.put("name",s[1]); a.put(o); } } catch(Exception ignored) {}
                   prefs.edit().putString("songs",a.toString()).apply();
               }
+              private void loadPlaylists() {
+                  playlists.clear();
+                  try {
+                      org.json.JSONArray a = new org.json.JSONArray(prefs.getString("playlists","[]"));
+                      for (int n=0;n<a.length();n++) {
+                          org.json.JSONObject o=a.getJSONObject(n); Playlist p=new Playlist(); p.name=o.getString("name");
+                          org.json.JSONArray u=o.getJSONArray("songs");
+                          for (int k=0;k<u.length();k++) p.uris.add(u.getString(k));
+                          playlists.add(p);
+                      }
+                  } catch(Exception ignored) {}
+              }
+              private void persistPlaylists() {
+                  org.json.JSONArray a = new org.json.JSONArray();
+                  try {
+                      for (Playlist p : playlists) {
+                          org.json.JSONObject o=new org.json.JSONObject(); o.put("name",p.name);
+                          org.json.JSONArray u=new org.json.JSONArray(); for (String s : p.uris) u.put(s);
+                          o.put("songs",u); a.put(o);
+                      }
+                  } catch(Exception ignored) {}
+                  prefs.edit().putString("playlists",a.toString()).apply();
+              }
 
+              private int findSong(String uri) { for (int n=0;n<songs.size();n++) if (songs.get(n)[0].equals(uri)) return n; return -1; }
+              private String songName(String uri) { int i=findSong(uri); return i<0?"Unknown song":songs.get(i)[1]; }
+              private ArrayList<String> allUris() { ArrayList<String> l=new ArrayList<>(); for (String[] s : songs) l.add(s[0]); return l; }
+
+              // ---- playback engine: a queue of song URIs, with shuffle and loop applied to the queue
+              private void startQueue(List<String> uris, String firstUri, String label) {
+                  ArrayList<String> list=new ArrayList<>();
+                  for (String u : uris) if (findSong(u)>=0) list.add(u);
+                  if (list.isEmpty()) { toast("Nothing to play"); return; }
+                  queueSource.clear(); queueSource.addAll(list);
+                  queue.clear(); queue.addAll(list); queueLabel=label; skipFailures=0;
+                  if (shuffleOn) {
+                      Collections.shuffle(queue);
+                      if (firstUri!=null) { queue.remove(firstUri); queue.add(0,firstUri); }
+                      queuePos=0;
+                  } else queuePos = firstUri==null ? 0 : Math.max(0,queue.indexOf(firstUri));
+                  playCurrent();
+              }
+              private void releasePlayer() {
+                  if (player!=null) { try { player.stop(); } catch(Exception ignored) {} player.release(); player=null; }
+                  playing=false;
+              }
+              private void playCurrent() {
+                  if (queuePos<0||queuePos>=queue.size()) { stopMusic(); return; }
+                  final String uri=queue.get(queuePos);
+                  try {
+                      releasePlayer(); player=new MediaPlayer(); player.setDataSource(this,Uri.parse(uri));
+                      player.setOnPreparedListener(mp -> { mp.start(); playing=true; skipFailures=0; updateNowPlaying(); });
+                      player.setOnCompletionListener(mp -> playNext(true));
+                      player.setOnErrorListener((mp,what,extra) -> { handlePlayFailure(); return true; });
+                      player.prepareAsync();
+                  } catch(Exception e) { handlePlayFailure(); }
+              }
+              private void handlePlayFailure() {
+                  skipFailures++; releasePlayer();
+                  if (skipFailures>=queue.size()) { skipFailures=0; toast("Couldn't play that. Try adding the song again."); updateNowPlaying(); }
+                  else playNext(true);
+              }
+              private void playNext(boolean auto) {
+                  if (queue.isEmpty()) return;
+                  int next=queuePos+1;
+                  if (next>=queue.size()) {
+                      if (auto&&!loopOn) { releasePlayer(); queuePos=0; updateNowPlaying(); return; }
+                      if (shuffleOn&&auto) Collections.shuffle(queue);
+                      next=0;
+                  }
+                  queuePos=next; playCurrent();
+              }
+              private void playPrev() {
+                  if (queue.isEmpty()) return;
+                  try { if (player!=null&&playing&&player.getCurrentPosition()>3000) { player.seekTo(0); return; } } catch(Exception ignored) {}
+                  queuePos=queuePos-1; if (queuePos<0) queuePos=queue.size()-1;
+                  playCurrent();
+              }
+              private void togglePause() {
+                  if (player==null) {
+                      if (!queue.isEmpty()) playCurrent();
+                      else if (!songs.isEmpty()) startQueue(allUris(),null,"All songs");
+                      else toast("Add a song first");
+                      return;
+                  }
+                  try { if (playing) { player.pause(); playing=false; } else { player.start(); playing=true; } }
+                  catch(Exception e) { toast("Playback could not start"); }
+                  updateNowPlaying();
+              }
+              private void stopMusic() { releasePlayer(); updateNowPlaying(); }
+              private void updateNowPlaying() {
+                  if (nowPlayingView==null) return;
+                  if (player!=null&&queuePos>=0&&queuePos<queue.size()) {
+                      nowPlayingView.setText((playing?"▶  ":"Paused  ·  ")+songName(queue.get(queuePos))+(queueLabel.isEmpty()?"":"\n"+queueLabel));
+                  } else nowPlayingView.setText("Nothing playing");
+              }
+              private void toggleShuffle() {
+                  shuffleOn=!shuffleOn; prefs.edit().putBoolean("shuffle",shuffleOn).apply();
+                  if (!queue.isEmpty()) {
+                      String cur=(queuePos>=0&&queuePos<queue.size())?queue.get(queuePos):null;
+                      queue.clear(); queue.addAll(queueSource);
+                      if (shuffleOn) { Collections.shuffle(queue); if (cur!=null) { queue.remove(cur); queue.add(0,cur); } queuePos=0; }
+                      else queuePos = cur==null ? 0 : Math.max(0,queue.indexOf(cur));
+                  }
+                  navigate("Music");
+              }
+              private void toggleLoop() { loopOn=!loopOn; prefs.edit().putBoolean("loop",loopOn).apply(); navigate("Music"); }
+
+              // ---- music page
+              private LinearLayout.LayoutParams wt(int weight) { LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,-2,weight); p.setMargins(3,0,3,0); return p; }
+              private void section(String s) { TextView t=label(s,12); t.setTextColor(muted); t.setLetterSpacing(0.12f); t.setPadding(4,16,4,4); content.addView(t); }
+              private LinearLayout listRow(String text, boolean hot) {
+                  LinearLayout r=row(); r.setPadding(14,9,10,9); r.setBackground(outlined(panel,20,hot?accent:stroke));
+                  r.addView(label(text,15),new LinearLayout.LayoutParams(0,-2,1));
+                  LinearLayout.LayoutParams rp=new LinearLayout.LayoutParams(-1,-2); rp.setMargins(0,4,0,4); content.addView(r,rp); return r;
+              }
+              private void nowPlayingPanel() {
+                  LinearLayout c=col(); c.setPadding(22,18,22,16); c.setBackground(outlined(panel,24,stroke));
+                  TextView hdr=label("NOW PLAYING",11); hdr.setTextColor(accent); hdr.setLetterSpacing(0.15f); hdr.setPadding(0,0,0,4); c.addView(hdr);
+                  nowPlayingView=label("Nothing playing",16); nowPlayingView.setPadding(0,0,0,12); c.addView(nowPlayingView);
+                  LinearLayout ctl=row();
+                  ctl.addView(ghost("Prev",this::playPrev),wt(2));
+                  ctl.addView(button("Pause / Resume",this::togglePause),wt(4));
+                  ctl.addView(ghost("Next",() -> playNext(false)),wt(2));
+                  ctl.addView(ghost("Stop",this::stopMusic),wt(2));
+                  c.addView(ctl);
+                  LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2); lp.setMargins(0,6,0,10); content.addView(c,lp);
+                  updateNowPlaying();
+              }
+              private void modeRow() {
+                  LinearLayout modes=row();
+                  modes.addView(chip("Shuffle: "+(shuffleOn?"On":"Off"),shuffleOn,this::toggleShuffle),wt(1));
+                  modes.addView(chip("Loop: "+(loopOn?"On":"Off"),loopOn,this::toggleLoop),wt(1));
+                  content.addView(modes);
+              }
               private void music() {
-                  heading("Music"); gap();
+                  if (openPlaylist>=playlists.size()) openPlaylist=-1;
+                  if (openPlaylist>=0) { playlistDetail(openPlaylist); return; }
+                  heading("Music");
+                  nowPlayingPanel();
                   content.addView(button("Add songs",() -> {
                       Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT); i.setType("audio/*"); i.addCategory(Intent.CATEGORY_OPENABLE);
                       i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true);
                       i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
                       startActivityForResult(i,PICK_AUDIO);
                   }));
-                  gap();
+                  gap(); modeRow();
+                  String curUri=(player!=null&&queuePos>=0&&queuePos<queue.size())?queue.get(queuePos):"";
+                  section("SONGS  ·  "+songs.size());
                   if (songs.isEmpty()) content.addView(card("No saved songs","Tap Add songs to save one or more tracks."));
                   for (int n=0;n<songs.size();n++) {
-                      final int idx=n;
-                      LinearLayout r=row(); r.setPadding(14,9,10,9); r.setBackground(outlined(panel,20,idx==currentSong&&playing?accent:stroke));
-                      r.addView(label((idx==currentSong&&playing?"▶  ":"♫  ")+songs.get(n)[1],15),new LinearLayout.LayoutParams(0,-2,1));
-                      r.addView(button("Play",() -> playSong(idx)));
-                      r.addView(ghost("✎",() -> renameSong(idx)));
-                      r.addView(ghost("✕",() -> removeSong(idx)));
-                      LinearLayout.LayoutParams rp=new LinearLayout.LayoutParams(-1,-2); rp.setMargins(0,4,0,4); content.addView(r,rp);
+                      final String uri=songs.get(n)[0];
+                      LinearLayout r=listRow((uri.equals(curUri)&&playing?"▶  ":"♫  ")+songs.get(n)[1],uri.equals(curUri)&&playing);
+                      r.addView(button("Play",() -> startQueue(allUris(),uri,"All songs")));
+                      r.addView(ghost("⋮",() -> songMenu(uri)));
                   }
-                  gap();
-                  content.addView(ghost("Pause / Resume",() -> { if(player==null) playSong(currentSong>=0?currentSong:0); else if(playing) { player.pause(); playing=false; toast("Paused"); } else { try { player.start(); playing=true; } catch(Exception e) { toast("Playback could not start"); } } }));
-                  content.addView(ghost("Stop",this::stopMusic));
+                  section("PLAYLISTS  ·  "+playlists.size());
+                  content.addView(ghost("+  New playlist",() -> newPlaylistDialog(null)));
+                  for (int n=0;n<playlists.size();n++) {
+                      final int pi=n; final Playlist pl=playlists.get(n);
+                      LinearLayout r=listRow("▤  "+pl.name+"  ·  "+pl.uris.size(),false);
+                      r.setOnClickListener(v -> { openPlaylist=pi; navigate("Music"); });
+                      r.addView(button("Play",() -> startQueue(pl.uris,null,"Playlist: "+pl.name)));
+                      r.addView(ghost("Open",() -> { openPlaylist=pi; navigate("Music"); }));
+                  }
+              }
+              private void playlistDetail(final int pi) {
+                  final Playlist pl=playlists.get(pi);
+                  TextView title=label(pl.name,27); title.setPadding(4,6,4,0); content.addView(title);
+                  TextView sub=label("Playlist",13); sub.setTextColor(muted); sub.setTypeface(Typeface.DEFAULT); sub.setPadding(4,0,4,10); content.addView(sub);
+                  LinearLayout top=row();
+                  top.addView(ghost("‹ Back",() -> { openPlaylist=-1; navigate("Music"); }),wt(1));
+                  top.addView(ghost("Rename",() -> renamePlaylist(pi)),wt(1));
+                  top.addView(ghost("Delete",() -> deletePlaylist(pi)),wt(1));
+                  content.addView(top); gap();
+                  nowPlayingPanel();
+                  LinearLayout acts=row();
+                  acts.addView(button("Play all",() -> startQueue(pl.uris,null,"Playlist: "+pl.name)),wt(1));
+                  content.addView(acts); gap();
+                  modeRow(); gap();
+                  content.addView(ghost("+  Add songs to this playlist",() -> pickSongsForPlaylist(pi)));
+                  String curUri=(player!=null&&queuePos>=0&&queuePos<queue.size())?queue.get(queuePos):"";
+                  section("SONGS  ·  "+pl.uris.size());
+                  if (pl.uris.isEmpty()) content.addView(card("Playlist is empty","Use Add songs above, or the ⋮ menu on any song, to add some."));
+                  for (int n=0;n<pl.uris.size();n++) {
+                      final String uri=pl.uris.get(n);
+                      LinearLayout r=listRow((uri.equals(curUri)&&playing?"▶  ":"♫  ")+songName(uri),uri.equals(curUri)&&playing);
+                      r.addView(button("Play",() -> startQueue(pl.uris,uri,"Playlist: "+pl.name)));
+                      r.addView(ghost("✕",() -> { pl.uris.remove(uri); persistPlaylists(); navigate("Music"); }));
+                  }
+              }
+
+              // ---- dialogs
+              private void songMenu(final String uri) {
+                  final int i=findSong(uri); if (i<0) return;
+                  new AlertDialog.Builder(this).setTitle(songs.get(i)[1])
+                      .setItems(new String[]{"Add to playlist","Rename","Remove from library"},(d,w) -> {
+                          if (w==0) addToPlaylistDialog(uri); else if (w==1) renameSong(uri); else removeSong(uri);
+                      }).show();
+              }
+              private void addToPlaylistDialog(final String uri) {
+                  String[] names=new String[playlists.size()+1];
+                  for (int n=0;n<playlists.size();n++) names[n]=playlists.get(n).name;
+                  names[playlists.size()]="+  New playlist";
+                  new AlertDialog.Builder(this).setTitle("Add to playlist").setItems(names,(d,w) -> {
+                      if (w==playlists.size()) { newPlaylistDialog(uri); return; }
+                      Playlist pl=playlists.get(w);
+                      if (pl.uris.contains(uri)) { toast("Already in " + pl.name); return; }
+                      pl.uris.add(uri); persistPlaylists(); toast("Added to " + pl.name); navigate("Music");
+                  }).show();
+              }
+              private void newPlaylistDialog(final String thenAdd) {
+                  final EditText input=new EditText(this); input.setSingleLine(true); input.setHint("Playlist name");
+                  new AlertDialog.Builder(this).setTitle("New playlist").setView(input)
+                      .setNegativeButton("Cancel",null).setPositiveButton("Create",(d,w) -> {
+                          String name=input.getText().toString().trim(); if (name.isEmpty()) { toast("Name cannot be empty"); return; }
+                          Playlist pl=new Playlist(); pl.name=name; if (thenAdd!=null) pl.uris.add(thenAdd);
+                          playlists.add(pl); persistPlaylists(); navigate("Music");
+                      }).show();
+              }
+              private void renamePlaylist(final int pi) {
+                  if (pi<0||pi>=playlists.size()) return;
+                  final EditText input=new EditText(this); input.setSingleLine(true); input.setText(playlists.get(pi).name);
+                  new AlertDialog.Builder(this).setTitle("Rename playlist").setView(input)
+                      .setNegativeButton("Cancel",null).setPositiveButton("Save",(d,w) -> {
+                          String name=input.getText().toString().trim(); if (name.isEmpty()) { toast("Name cannot be empty"); return; }
+                          playlists.get(pi).name=name; persistPlaylists(); navigate("Music");
+                      }).show();
+              }
+              private void deletePlaylist(final int pi) {
+                  if (pi<0||pi>=playlists.size()) return;
+                  new AlertDialog.Builder(this).setTitle("Delete playlist?").setMessage("The songs stay in your library.")
+                      .setNegativeButton("Cancel",null).setPositiveButton("Delete",(d,w) -> {
+                          playlists.remove(pi); openPlaylist=-1; persistPlaylists(); navigate("Music");
+                      }).show();
+              }
+              private void pickSongsForPlaylist(final int pi) {
+                  final Playlist pl=playlists.get(pi);
+                  final ArrayList<String[]> avail=new ArrayList<>();
+                  for (String[] s : songs) if (!pl.uris.contains(s[0])) avail.add(s);
+                  if (avail.isEmpty()) { toast(songs.isEmpty()?"Add songs to your library first":"All songs are already in this playlist"); return; }
+                  String[] names=new String[avail.size()]; final boolean[] checked=new boolean[avail.size()];
+                  for (int n=0;n<avail.size();n++) names[n]=avail.get(n)[1];
+                  new AlertDialog.Builder(this).setTitle("Add to " + pl.name)
+                      .setMultiChoiceItems(names,checked,(d,w,on) -> checked[w]=on)
+                      .setNegativeButton("Cancel",null).setPositiveButton("Add",(d,w) -> {
+                          int added=0;
+                          for (int n=0;n<avail.size();n++) if (checked[n]) { pl.uris.add(avail.get(n)[0]); added++; }
+                          if (added>0) { persistPlaylists(); navigate("Music"); }
+                      }).show();
+              }
+              private void renameSong(final String uri) {
+                  final int i=findSong(uri); if (i<0) return;
+                  final EditText input=new EditText(this); input.setSingleLine(true); input.setText(songs.get(i)[1]);
+                  new AlertDialog.Builder(this).setTitle("Rename saved song").setView(input)
+                      .setNegativeButton("Cancel",null).setPositiveButton("Save",(d,w) -> {
+                          String name=input.getText().toString().trim(); if (name.isEmpty()) { toast("Name cannot be empty"); return; }
+                          songs.get(i)[1]=name; persistSongs(); navigate("Music");
+                      }).show();
+              }
+              private void removeSong(String uri) {
+                  int i=findSong(uri); if (i<0) return;
+                  int qi=queue.indexOf(uri);
+                  boolean wasCurrent = player!=null && qi>=0 && qi==queuePos;
+                  if (wasCurrent) releasePlayer();
+                  if (qi>=0) { queue.remove(qi); if (qi<queuePos) queuePos--; }
+                  queueSource.remove(uri);
+                  if (queuePos>=queue.size()) queuePos = queue.isEmpty() ? -1 : 0;
+                  songs.remove(i); persistSongs();
+                  for (Playlist pl : playlists) pl.uris.remove(uri);
+                  persistPlaylists(); navigate("Music");
               }
               private String queryDisplayName(Uri uri) {
                   android.database.Cursor c=null;
@@ -621,53 +878,26 @@ jobs:
                   } catch(Exception ignored) {} finally { if(c!=null)c.close(); }
                   return uri.getLastPathSegment()==null?"Saved audio":Uri.decode(uri.getLastPathSegment());
               }
-              private void renameSong(int idx) {
-                  if(idx<0||idx>=songs.size()) return;
-                  EditText input=new EditText(this); input.setSingleLine(true); input.setText(songs.get(idx)[1]);
-                  new AlertDialog.Builder(this).setTitle("Rename saved song").setView(input)
-                      .setNegativeButton("Cancel",null).setPositiveButton("Save",(d,w) -> {
-                          String name=input.getText().toString().trim(); if(name.isEmpty()) { toast("Name cannot be empty"); return; }
-                          songs.get(idx)[1]=name; persistSongs(); navigate("Music");
-                      }).show();
-              }
-              private void removeSong(int idx) {
-                  if(idx<0||idx>=songs.size()) return;
-                  if(idx==currentSong) { stopMusic(); currentSong=-1; } else if(idx<currentSong) currentSong--;
-                  songs.remove(idx); persistSongs(); navigate("Music");
-              }
-              private void playSong(int idx) {
-                  if(idx<0||idx>=songs.size()) { toast("Add a song first"); return; }
-                  final String[] s=songs.get(idx);
-                  try {
-                      stopMusic(); currentSong=idx; player=new MediaPlayer(); player.setDataSource(this,Uri.parse(s[0]));
-                      player.setOnPreparedListener(mp -> { mp.start(); playing=true; toast("Playing " + s[1]); });
-                      player.setOnCompletionListener(mp -> playing=false);
-                      player.setOnErrorListener((mp,what,extra) -> { stopMusic(); toast("Audio could not be played"); return true; });
-                      player.prepareAsync();
-                  } catch(Exception e) { stopMusic(); toast("Saved file unavailable. Add it again."); }
-              }
               @Override protected void onActivityResult(int requestCode,int resultCode,Intent data) {
                   super.onActivityResult(requestCode,resultCode,data);
                   if(requestCode==PICK_AUDIO&&resultCode==RESULT_OK&&data!=null) {
                       ArrayList<Uri> picked=new ArrayList<>();
                       if(data.getClipData()!=null) { for(int n=0;n<data.getClipData().getItemCount();n++) picked.add(data.getClipData().getItemAt(n).getUri()); }
                       else if(data.getData()!=null) picked.add(data.getData());
-                      int added=0;
+                      int added=0; String lastUri=null;
                       for(Uri uri : picked) {
                           if(uri==null) continue;
                           try { getContentResolver().takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION); } catch(Exception ignored) {}
-                          String u=uri.toString(); boolean dup=false;
-                          for(String[] s : songs) if(s[0].equals(u)) dup=true;
-                          if(dup) continue;
+                          String u=uri.toString();
+                          if(findSong(u)>=0) continue;
                           String name=queryDisplayName(uri);
                           if(name==null||name.trim().isEmpty()) name="Saved audio";
-                          songs.add(new String[]{u,name}); added++;
+                          songs.add(new String[]{u,name}); added++; lastUri=u;
                       }
                       persistSongs(); navigate("Music");
-                      if(added==1) playSong(songs.size()-1);
+                      if(added==1&&lastUri!=null) startQueue(allUris(),lastUri,"All songs");
                   }
               }
-              private void stopMusic() { if(player!=null) { try { player.stop(); } catch(Exception ignored) {} player.release(); player=null; } playing=false; }
               private void files() {
                   heading("File Explorer");
                   LinearLayout choices=row();
@@ -777,13 +1007,14 @@ jobs:
                   heading("Device information"); gap(); content.addView(card("Device model",Build.MODEL));
                   content.addView(card("Manufacturer",Build.MANUFACTURER)); content.addView(card("Android version",Build.VERSION.RELEASE));
                   content.addView(card("SDK level",String.valueOf(Build.VERSION.SDK_INT)));
-                  int b=battery(); content.addView(card("Battery",b<0?"Unavailable":b+"%")); content.addView(card("Hub version","1.3.3"));
+                  int b=battery(); content.addView(card("Battery",b<0?"Unavailable":b+"%")); content.addView(card("Hub version","1.3.5"));
               }
 
               private void toast(String message) { Toast.makeText(this,message,Toast.LENGTH_SHORT).show(); }
               @Override public void onBackPressed() {
                   if(customWebView!=null) { if(customViewCallback!=null) customViewCallback.onCustomViewHidden(); return; }
                   if(browserFullscreen) { toggleBrowserFullscreen(); return; }
+                  if(page.equals("Music")&&openPlaylist>=0) { openPlaylist=-1; navigate("Music"); return; }
                   if(page.equals("Browser")&&activeWeb!=null&&activeWeb.canGoBack()) activeWeb.goBack();
                   else navigate("Home");
               }
@@ -809,5 +1040,5 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: Hub-1.3.3-APK
+          name: Hub-1.3.5-APK
           path: app/build/outputs/apk/debug/app-debug.apk
