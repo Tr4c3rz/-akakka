@@ -1,4 +1,3 @@
-
 name: Build Hub APK
 
 on:
@@ -62,8 +61,8 @@ jobs:
                   applicationId 'com.tr4c3rz.hub'
                   minSdk 29
                   targetSdk 32
-                  versionCode 2
-                  versionName '1.1'
+                  versionCode 3
+                  versionName '1.2'
               }
               compileOptions {
                   sourceCompatibility JavaVersion.VERSION_17
@@ -155,6 +154,11 @@ jobs:
               private WebView activeWeb;
               private MediaPlayer player;
               private boolean playing = false, immersive = false;
+              private View customWebView;
+              private android.webkit.WebChromeClient.CustomViewCallback customViewCallback;
+              private android.widget.FrameLayout fullscreenContainer;
+              private String savedAudioUri = "";
+              private String savedAudioName = "No saved track";
               private String page = "Home";
               private SharedPreferences prefs;
 
@@ -170,6 +174,7 @@ jobs:
                       s.setDisplayZoomControls(false);
                       s.setLoadWithOverviewMode(true);
                       s.setUseWideViewPort(true);
+                      s.setMediaPlaybackRequiresUserGesture(false);
                       web.setWebViewClient(new WebViewClient() {
                           @Override public void onPageFinished(WebView view, String url) {
                               BrowserTab.this.url = url;
@@ -179,8 +184,23 @@ jobs:
                               if (view == activeWeb && addressBox != null) addressBox.setText(url);
                           }
                       });
-                      web.setWebChromeClient(new WebChromeClient());
-                      web.loadUrl(url);
+                      web.setWebChromeClient(new WebChromeClient() {
+                          @Override public void onShowCustomView(View view, CustomViewCallback callback) {
+                              if (customWebView != null) { callback.onCustomViewHidden(); return; }
+                              customWebView = view; customViewCallback = callback;
+                              fullscreenContainer = new android.widget.FrameLayout(MainActivity.this);
+                              fullscreenContainer.setBackgroundColor(Color.BLACK);
+                              fullscreenContainer.addView(view, new android.widget.FrameLayout.LayoutParams(-1,-1));
+                              setContentView(fullscreenContainer); immersive = true; hideSystemBars();
+                          }
+                          @Override public void onHideCustomView() {
+                              if (customWebView == null) return;
+                              if (fullscreenContainer != null) fullscreenContainer.removeAllViews();
+                              customWebView = null; customViewCallback = null; fullscreenContainer = null;
+                              immersive = false; showSystemBars(); showApp();
+                          }
+                      });
+                      web.loadDataWithBaseURL("https://hub.local/", browserHomeHtml(), "text/html", "UTF-8", null);
                   }
               }
 
@@ -188,6 +208,8 @@ jobs:
                   super.onCreate(state);
                   prefs = getSharedPreferences("hub", MODE_PRIVATE);
                   theme = prefs.getInt("theme", DARK);
+                  savedAudioUri = prefs.getString("audio_uri", "");
+                  savedAudioName = prefs.getString("audio_name", "No saved track");
                   applyTheme();
                   getWindow().setStatusBarColor(bg);
                   getWindow().setNavigationBarColor(bg);
@@ -226,14 +248,18 @@ jobs:
               private LinearLayout row() { LinearLayout l = new LinearLayout(this); l.setOrientation(0); l.setGravity(Gravity.CENTER_VERTICAL); return l; }
               private Button button(String title, Runnable click) {
                   Button b = new Button(this); b.setText(title); b.setTextColor(Color.WHITE);
-                  b.setAllCaps(false); b.setBackground(shape(accent,16)); b.setOnClickListener(v -> click.run()); return b;
+                  b.setAllCaps(false); b.setBackground(shape(accent,16));
+                  b.setOnClickListener(v -> { b.animate().scaleX(0.96f).scaleY(0.96f).setDuration(75).withEndAction(() -> b.animate().scaleX(1f).scaleY(1f).setDuration(110).start()).start(); click.run(); });
+                  return b;
               }
               private void gap() { View v = new View(this); content.addView(v,new LinearLayout.LayoutParams(1,9)); }
               private void heading(String s) { content.addView(label(s,25)); }
               private TextView card(String title, String subtitle) {
                   TextView t = label(title + "\n" + subtitle,16); t.setBackground(shape(panel,18));
                   t.setPadding(18,17,18,17); LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1,-2);
-                  p.setMargins(0,4,0,4); t.setLayoutParams(p); return t;
+                  p.setMargins(0,4,0,4); t.setLayoutParams(p);
+                  t.setAlpha(0f); t.setTranslationY(12f); t.animate().alpha(1f).translationY(0f).setDuration(240).start();
+                  return t;
               }
 
               private void showApp() {
@@ -246,7 +272,7 @@ jobs:
 
                   LinearLayout body = row(); ScrollView navScroll = new ScrollView(this);
                   LinearLayout nav = col(); nav.setPadding(6,9,6,9); nav.setBackgroundColor(panel);
-                  String[] pages = {"Home","Apps","Browser","Music","Device","Settings"};
+                  String[] pages = {"Home","Apps","Games","Browser","Music","Device","Settings"};
                   for (String p : pages) {
                       TextView item = label(p,14); item.setGravity(Gravity.CENTER); item.setPadding(4,16,4,16);
                       item.setBackground(shape(page.equals(p) ? accent : panel,13));
@@ -258,6 +284,7 @@ jobs:
                   scroller.addView(content); body.addView(scroller,new LinearLayout.LayoutParams(0,-1,1));
                   root.addView(body,new LinearLayout.LayoutParams(-1,0,1)); setContentView(root);
                   renderPage();
+                  root.setAlpha(0f); root.animate().alpha(1f).setDuration(260).start();
               }
 
               private void updateHomeStatus() {
@@ -267,7 +294,7 @@ jobs:
               private void renderPage() {
                   clockView = null; batteryView = null;
                   switch(page) {
-                      case "Apps": apps(); break; case "Browser": browser(); break;
+                      case "Apps": apps(false); break; case "Games": apps(true); break; case "Browser": browser(); break;
                       case "Music": music(); break; case "Device": device(); break;
                       case "Settings": settings(); break; default: home();
                   }
@@ -282,27 +309,31 @@ jobs:
                   content.addView(button("Music player",() -> navigate("Music")));
               }
 
-              private void apps() {
-                  heading("Installed apps"); gap(); EditText search = new EditText(this);
-                  search.setSingleLine(true); search.setHint("Search installed apps"); search.setTextColor(fg);
-                  search.setHintTextColor(muted); search.setBackground(shape(panel,14)); content.addView(search);
+              private void apps(boolean gamesOnly) {
+                  heading(gamesOnly ? "Games" : "Apps"); gap();
+                  EditText search = new EditText(this);
+                  search.setSingleLine(true); search.setHint(gamesOnly ? "Search installed games" : "Search installed apps");
+                  search.setTextColor(fg); search.setHintTextColor(muted); search.setBackground(shape(panel,14)); content.addView(search);
                   LinearLayout list = col(); content.addView(list);
                   Runnable refresh = () -> {
                       list.removeAllViews(); PackageManager pm = getPackageManager();
-                      List<ApplicationInfo> installed = pm.getInstalledApplications(0);
+                      List<ApplicationInfo> installed = pm.getInstalledApplications(PackageManager.GET_META_DATA);
                       Collections.sort(installed,(a,b) -> pm.getApplicationLabel(a).toString().compareToIgnoreCase(pm.getApplicationLabel(b).toString()));
-                      String q = search.getText().toString().toLowerCase(Locale.ROOT);
+                      String q = search.getText().toString().toLowerCase(Locale.ROOT); int shown = 0;
                       for (ApplicationInfo info : installed) {
                           if (info.packageName.equals(getPackageName())) continue;
                           Intent launch = pm.getLaunchIntentForPackage(info.packageName); if (launch == null) continue;
+                          boolean isGame = Build.VERSION.SDK_INT >= 26 && info.category == ApplicationInfo.CATEGORY_GAME;
+                          if (gamesOnly != isGame) continue;
                           String name = pm.getApplicationLabel(info).toString(); if (!name.toLowerCase(Locale.ROOT).contains(q)) continue;
-                          LinearLayout r = row(); r.setPadding(7,4,7,4); r.setBackground(shape(panel,14));
-                          ImageView icon = new ImageView(this); icon.setImageDrawable(pm.getApplicationIcon(info)); r.addView(icon,new LinearLayout.LayoutParams(38,38));
+                          LinearLayout r = row(); r.setPadding(9,7,9,7); r.setBackground(shape(panel,15));
+                          ImageView icon = new ImageView(this); icon.setImageDrawable(pm.getApplicationIcon(info)); r.addView(icon,new LinearLayout.LayoutParams(42,42));
                           r.addView(label(name,14),new LinearLayout.LayoutParams(0,-2,1));
-                          r.addView(button("Open",() -> { try { startActivity(launch); } catch(Exception e) { toast("Unable to open app"); } }));
-                          LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(-1,-2); rp.setMargins(0,3,0,3); list.addView(r,rp);
+                          r.addView(button("Open",() -> { try { startActivity(launch); } catch(Exception e) { toast("Unable to open"); } }));
+                          LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(-1,-2); rp.setMargins(0,4,0,4); list.addView(r,rp);
+                          r.setAlpha(0f); r.animate().alpha(1f).setDuration(180).start(); shown++;
                       }
-                      if (list.getChildCount()==0) list.addView(card("No matching apps","Try another search."));
+                      if (shown == 0) list.addView(card(gamesOnly ? "No games found" : "No apps found", gamesOnly ? "Games are identified by Android's game category." : "Try another search."));
                   };
                   search.addTextChangedListener(new TextWatcher() {
                       public void beforeTextChanged(CharSequence s,int st,int c,int a){}
@@ -352,9 +383,37 @@ jobs:
                   controls.addView(button("Back",() -> { if(activeWeb!=null&&activeWeb.canGoBack()) activeWeb.goBack(); }),new LinearLayout.LayoutParams(0,-2,1));
                   controls.addView(button("Next",() -> { if(activeWeb!=null&&activeWeb.canGoForward()) activeWeb.goForward(); }),new LinearLayout.LayoutParams(0,-2,1));
                   controls.addView(button("Reload",() -> { if(activeWeb!=null) activeWeb.reload(); }),new LinearLayout.LayoutParams(0,-2,1));
+                  controls.addView(button("Home",this::loadBrowserHome),new LinearLayout.LayoutParams(0,-2,1));
+                  controls.addView(button("Full page",this::toggleBrowserFullscreen),new LinearLayout.LayoutParams(0,-2,1));
                   controls.addView(button("+ Tab",this::newTab),new LinearLayout.LayoutParams(0,-2,1)); content.addView(controls);
                   HorizontalScrollView hs=new HorizontalScrollView(this); hs.setHorizontalScrollBarEnabled(false); tabStrip=row(); hs.addView(tabStrip); content.addView(hs); refreshTabs();
                   browserHost=col(); browserHost.setBackgroundColor(Color.WHITE); content.addView(browserHost,new LinearLayout.LayoutParams(-1,0,1)); showActiveTab();
+              }
+              private String browserHomeHtml() {
+                  return "<!doctype html><html><head><title>Hub Home</title><meta name='viewport' content='width=device-width,initial-scale=1'><style>body{margin:0;background:#090b13;color:#fff;font-family:Arial,sans-serif;display:flex;min-height:100vh;align-items:center;justify-content:center}.wrap{width:88%;max-width:620px;text-align:center}.logo{font-size:42px;font-weight:800;letter-spacing:5px;color:#9b78ff}p{color:#a5abbe}form{display:flex;gap:8px;margin-top:25px}input{min-width:0;flex:1;padding:15px;border-radius:14px;border:1px solid #33364a;background:#161927;color:white;font-size:16px}button{padding:14px 18px;border:0;border-radius:14px;background:#9169ff;color:white;font-weight:bold}</style></head><body><div class='wrap'><div class='logo'>HUB</div><h2>Your space on the web</h2><p>Search privately with DuckDuckGo</p><form onsubmit=\"var q=document.getElementById('q').value.trim();if(!q)return false;location.href=/^[a-z0-9.-]+\\.[a-z]{2,}/i.test(q)?(q.match(/^https?:\\/\\//i)?q:'https://'+q):'https://duckduckgo.com/?q='+encodeURIComponent(q);return false;\"><input id='q' placeholder='Search DuckDuckGo or enter a website' autofocus><button>Search</button></form></div></body></html>";
+              }
+              private void loadBrowserHome() {
+                  if(activeWeb==null) return;
+                  tabs.get(activeTab).url="hub://home"; tabs.get(activeTab).title="Hub Home";
+                  activeWeb.loadDataWithBaseURL("https://hub.local/",browserHomeHtml(),"text/html","UTF-8",null);
+                  if(addressBox!=null) addressBox.setText(""); refreshTabs();
+              }
+              private void toggleBrowserFullscreen() {
+                  if(activeWeb==null) return;
+                  if(!immersive) {
+                      if(activeWeb.getParent() instanceof ViewGroup) ((ViewGroup)activeWeb.getParent()).removeView(activeWeb);
+                      immersive=true; setContentView(activeWeb); hideSystemBars();
+                  } else { immersive=false; showSystemBars(); showApp(); }
+              }
+              private void hideSystemBars() {
+                  Window w=getWindow(); View decor=w.getDecorView();
+                  if(Build.VERSION.SDK_INT>=30) { w.setDecorFitsSystemWindows(false); android.view.WindowInsetsController c=w.getInsetsController(); if(c!=null) { c.hide(android.view.WindowInsets.Type.statusBars()|android.view.WindowInsets.Type.navigationBars()); c.setSystemBarsBehavior(android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE); } }
+                  else decor.setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN|View.SYSTEM_UI_FLAG_HIDE_NAVIGATION|View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY|View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN|View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION|View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
+              }
+              private void showSystemBars() {
+                  Window w=getWindow();
+                  if(Build.VERSION.SDK_INT>=30) { w.setDecorFitsSystemWindows(true); android.view.WindowInsetsController c=w.getInsetsController(); if(c!=null) c.show(android.view.WindowInsets.Type.statusBars()|android.view.WindowInsets.Type.navigationBars()); }
+                  else w.getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_VISIBLE);
               }
               private void loadAddress() {
                   if(addressBox==null||activeWeb==null) return; String input=addressBox.getText().toString().trim(); if(input.isEmpty()) return;
@@ -367,27 +426,31 @@ jobs:
               }
 
               private void music() {
-                  heading("Music player"); gap(); content.addView(card("Local audio","Pick a supported audio file from your device."));
-                  content.addView(button("Choose audio file",() -> { Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT); i.setType("audio/*"); i.addCategory(Intent.CATEGORY_OPENABLE); i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION); startActivityForResult(i,PICK_AUDIO); }));
-                  content.addView(button("Play / Pause",() -> {
-                      if(player==null) toast("Choose an audio file first");
-                      else if(playing) { player.pause(); playing=false; }
-                      else { try { player.start(); playing=true; } catch(Exception e) { toast("Playback could not start"); } }
-                  }));
+                  heading("Music"); gap(); content.addView(card("Saved track",savedAudioName));
+                  content.addView(button("Choose / save music",() -> { Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT); i.setType("audio/*"); i.addCategory(Intent.CATEGORY_OPENABLE); i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION); startActivityForResult(i,PICK_AUDIO); }));
+                  content.addView(button("Play saved track",this::playSavedAudio));
+                  content.addView(button("Pause / Resume",() -> { if(player==null) playSavedAudio(); else if(playing) { player.pause(); playing=false; toast("Paused"); } else { try { player.start(); playing=true; } catch(Exception e) { toast("Playback could not start"); } } }));
                   content.addView(button("Stop",this::stopMusic));
+                  content.addView(button("Forget saved track",() -> { stopMusic(); savedAudioUri=""; savedAudioName="No saved track"; prefs.edit().remove("audio_uri").remove("audio_name").apply(); navigate("Music"); }));
+              }
+              private void playSavedAudio() {
+                  if(savedAudioUri.isEmpty()) { toast("Choose a music file first"); return; }
+                  try {
+                      stopMusic(); player=new MediaPlayer(); player.setDataSource(this,Uri.parse(savedAudioUri));
+                      player.setOnPreparedListener(mp -> { mp.start(); playing=true; toast("Playing " + savedAudioName); });
+                      player.setOnCompletionListener(mp -> playing=false);
+                      player.setOnErrorListener((mp,what,extra) -> { stopMusic(); toast("Audio could not be played"); return true; });
+                      player.prepareAsync();
+                  } catch(Exception e) { stopMusic(); toast("Saved file unavailable. Choose it again."); }
               }
               @Override protected void onActivityResult(int requestCode,int resultCode,Intent data) {
                   super.onActivityResult(requestCode,resultCode,data);
                   if(requestCode==PICK_AUDIO&&resultCode==RESULT_OK&&data!=null&&data.getData()!=null) {
                       Uri uri=data.getData(); try { getContentResolver().takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION); } catch(Exception ignored) {}
-                      stopMusic(); player=new MediaPlayer();
-                      try {
-                          player.setDataSource(this,uri);
-                          player.setOnPreparedListener(mp -> { mp.start(); playing=true; toast("Playing audio"); });
-                          player.setOnCompletionListener(mp -> playing=false);
-                          player.setOnErrorListener((mp,what,extra) -> { stopMusic(); toast("This audio file could not be played"); return true; });
-                          player.prepareAsync();
-                      } catch(Exception e) { stopMusic(); toast("Unable to open audio file"); }
+                      savedAudioUri=uri.toString(); savedAudioName=uri.getLastPathSegment()==null?"Saved audio":Uri.decode(uri.getLastPathSegment());
+                      if(savedAudioName.contains(":")) savedAudioName=savedAudioName.substring(savedAudioName.lastIndexOf(':')+1);
+                      prefs.edit().putString("audio_uri",savedAudioUri).putString("audio_name",savedAudioName).apply();
+                      navigate("Music"); playSavedAudio();
                   }
               }
               private void stopMusic() { if(player!=null) { try { player.stop(); } catch(Exception ignored) {} player.release(); player=null; } playing=false; }
@@ -396,7 +459,7 @@ jobs:
                   heading("Device information"); gap(); content.addView(card("Device model",Build.MODEL));
                   content.addView(card("Manufacturer",Build.MANUFACTURER)); content.addView(card("Android version",Build.VERSION.RELEASE));
                   content.addView(card("SDK level",String.valueOf(Build.VERSION.SDK_INT)));
-                  int b=battery(); content.addView(card("Battery",b<0?"Unavailable":b+"%")); content.addView(card("Hub version","1.1"));
+                  int b=battery(); content.addView(card("Battery",b<0?"Unavailable":b+"%")); content.addView(card("Hub version","1.2"));
               }
               private void settings() {
                   heading("Settings"); gap(); content.addView(card("Appearance","Choose the Hub color theme."));
@@ -404,25 +467,19 @@ jobs:
                   content.addView(button(immersive?"Exit full screen":"Enter full screen",this::toggleFullscreen));
                   content.addView(button("Open DuckDuckGo",() -> navigate("Browser")));
                   content.addView(button("Back to Home",() -> navigate("Home"))); gap();
-                  content.addView(card("About Hub","Version 1.1\nPackage: com.tr4c3rz.hub"));
+                  content.addView(card("About Hub","Version 1.2\nPackage: com.tr4c3rz.hub"));
               }
               private void toggleFullscreen() {
-                  immersive=!immersive; Window w=getWindow(); View decor=w.getDecorView();
-                  if(Build.VERSION.SDK_INT>=30) {
-                      w.setDecorFitsSystemWindows(!immersive);
-                      android.view.WindowInsetsController c=w.getInsetsController();
-                      if(c!=null) {
-                          if(immersive) { c.hide(android.view.WindowInsets.Type.statusBars()|android.view.WindowInsets.Type.navigationBars()); c.setSystemBarsBehavior(android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE); }
-                          else c.show(android.view.WindowInsets.Type.statusBars()|android.view.WindowInsets.Type.navigationBars());
-                      }
-                  } else if(immersive) {
-                      decor.setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN|View.SYSTEM_UI_FLAG_HIDE_NAVIGATION|View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY|View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN|View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION|View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
-                  } else decor.setSystemUiVisibility(View.SYSTEM_UI_FLAG_VISIBLE);
+                  if(customWebView!=null) { toast("Exit website video fullscreen first"); return; }
+                  immersive=!immersive;
+                  if(immersive) hideSystemBars(); else showSystemBars();
                   showApp();
               }
               private void toast(String message) { Toast.makeText(this,message,Toast.LENGTH_SHORT).show(); }
               @Override public void onBackPressed() {
-                  if(page.equals("Browser")&&activeWeb!=null&&activeWeb.canGoBack()) activeWeb.goBack();
+                  if(customWebView!=null) { if(customViewCallback!=null) customViewCallback.onCustomViewHidden(); return; }
+                  if(immersive && page.equals("Browser")) { immersive=false; showSystemBars(); showApp(); }
+                  else if(page.equals("Browser")&&activeWeb!=null&&activeWeb.canGoBack()) activeWeb.goBack();
                   else if(immersive) toggleFullscreen(); else navigate("Home");
               }
               @Override protected void onResume() { super.onResume(); handler.removeCallbacks(clockTick); handler.post(clockTick); }
@@ -447,5 +504,6 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: Hub-1.1-APK
+          name: Hub-1.2-APK
           path: app/build/outputs/apk/debug/app-debug.apk
+
