@@ -1,4 +1,4 @@
-name: Build Hub 1.3.2 APK
+name: Build Hub 1.3.3 APK
 
 on:
   workflow_dispatch:
@@ -7,7 +7,7 @@ on:
 
 jobs:
   build:
-    name: Build Hub 1.3.2 for Meta Quest
+    name: Build Hub 1.3.3 for Meta Quest
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -28,6 +28,17 @@ jobs:
         shell: bash
         run: |
           mkdir -p app/src/main/java/com/tr4c3rz/hub
+          mkdir -p app/src/main/res/drawable-nodpi
+
+          # Download the navigation icons from the user's GitHub repository.
+          ICON_BASE="https://raw.githubusercontent.com/Tr4c3rz/-akakka/main/icons"
+          curl --retry 3 --retry-delay 2 -fsSL "$ICON_BASE/home.png" -o app/src/main/res/drawable-nodpi/hub_home.png
+          curl --retry 3 --retry-delay 2 -fsSL "$ICON_BASE/app.png" -o app/src/main/res/drawable-nodpi/hub_app.png
+          curl --retry 3 --retry-delay 2 -fsSL "$ICON_BASE/games.png" -o app/src/main/res/drawable-nodpi/hub_games.png
+          curl --retry 3 --retry-delay 2 -fsSL "$ICON_BASE/songs.png" -o app/src/main/res/drawable-nodpi/hub_songs.png
+          curl --retry 3 --retry-delay 2 -fsSL "$ICON_BASE/browser.png" -o app/src/main/res/drawable-nodpi/hub_browser.png
+          curl --retry 3 --retry-delay 2 -fsSL "$ICON_BASE/files.png" -o app/src/main/res/drawable-nodpi/hub_files.png
+          curl --retry 3 --retry-delay 2 -fsSL "$ICON_BASE/info.png" -o app/src/main/res/drawable-nodpi/hub_info.png
 
           cat > settings.gradle <<'EOF'
           pluginManagement {
@@ -62,8 +73,8 @@ jobs:
                   applicationId 'com.tr4c3rz.hub'
                   minSdk 29
                   targetSdk 32
-                  versionCode 5
-                  versionName '1.3.2'
+                  versionCode 6
+                  versionName '1.3.3'
               }
               compileOptions {
                   sourceCompatibility JavaVersion.VERSION_17
@@ -309,12 +320,16 @@ jobs:
                   LinearLayout body = row(); ScrollView navScroll = new ScrollView(this);
                   LinearLayout nav = col(); nav.setPadding(6,9,6,9); nav.setBackgroundColor(panel);
                   String[] pages = {"Home","Apps","Games","Browser","Music","Files","Device","Settings"};
-                  String[] glyphs = {"⌂","▦","◆","◎","♫","▤","◉","⚙"};
-                  String[] hints = {"Home","Apps","Games","Browser","Music","File Explorer","Device","Settings"};
+                  int[] iconIds = {R.drawable.hub_home,R.drawable.hub_app,R.drawable.hub_games,
+                      R.drawable.hub_browser,R.drawable.hub_songs,R.drawable.hub_files,
+                      R.drawable.hub_info,android.R.drawable.ic_menu_preferences};
+                  String[] hints = {"Home","Apps","Games","Browser","Music","File Explorer","Device information","Settings"};
                   for (int n=0;n<pages.length;n++) {
-                      final String p=pages[n]; TextView item = label(glyphs[n],23);
-                      item.setGravity(Gravity.CENTER); item.setPadding(3,14,3,14); item.setContentDescription(hints[n]);
+                      final String p=pages[n]; ImageView item = new ImageView(this);
+                      item.setImageResource(iconIds[n]); item.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                      item.setPadding(14,14,14,14); item.setContentDescription(hints[n]);
                       item.setBackground(shape(page.equals(p) ? accent : panel,14));
+                      item.setAlpha(page.equals(p) ? 1f : 0.82f);
                       LinearLayout.LayoutParams ip = new LinearLayout.LayoutParams(-1,54); ip.setMargins(0,4,0,4); nav.addView(item,ip);
                       item.setOnClickListener(v -> { page = p; showApp(); });
                   }
@@ -703,5 +718,5 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: Hub-1.3.2-APK
+          name: Hub-1.3.3-APK
           path: app/build/outputs/apk/debug/app-debug.apk
